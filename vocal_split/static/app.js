@@ -56,6 +56,7 @@
   let splitGeneration = 0;
   const dialogOpeners = new Map();
   const setlistRenameDrafts = new Map();
+  let setupGeneration = 0;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -493,7 +494,7 @@
     $("split-words").querySelectorAll("button").forEach((node) => { node.disabled = locked; });
     ["hide-selected", "show-selected"].forEach((id) => { $(id).disabled = locked || !selected.size; });
     document.querySelectorAll(".line-tools button, button.lyric-line, .section-select").forEach((node) => { node.disabled = locked; });
-    document.querySelectorAll("[data-library-action], #create-setlist input, #create-setlist button, #rename-setlist, #delete-setlist").forEach((node) => { node.disabled = locked; });
+    document.querySelectorAll("[data-library-action], #create-setlist input, #create-setlist button, #rename-setlist, #delete-setlist, #finish-setlist").forEach((node) => { node.disabled = locked; });
     updateLibraryControls();
     renderNavigation();
   }
@@ -513,6 +514,7 @@
   function openDialog(id, opener = document.activeElement) {
     pauseScroll();
     if ($(id).open) return;
+    if (id === "setup-dialog") setupGeneration += 1;
     dialogOpeners.set(id, opener);
     $(id).showModal();
   }
@@ -949,7 +951,7 @@
       const topDialog = [...document.querySelectorAll("dialog[open]")].at(-1);
       if (opener?.isConnected && (!topDialog || topDialog.contains(opener))
         && (!opener.closest("dialog") || opener.closest("dialog").open)) opener.focus({ preventScroll: true });
-      if (id === "setup-dialog") $("open-setup").setAttribute("aria-expanded", "false");
+      if (id === "setup-dialog") { setupGeneration += 1; $("open-setup").setAttribute("aria-expanded", "false"); }
       if (id === "assistant-dialog") $("open-assistant").setAttribute("aria-expanded", "false");
       if (id === "search-dialog") {
         document.querySelectorAll("[data-open-search]").forEach((button) => button.setAttribute("aria-expanded", "false"));
@@ -1041,13 +1043,26 @@
     }
   });
   $("setlist-rename").addEventListener("input", () => { if (activeSetlist) setlistRenameDrafts.set(activeSetlist, $("setlist-rename").value); });
-  $("rename-setlist").addEventListener("click", async () => {
-    const list = currentSetlist(), name = $("setlist-rename").value.trim();
-    if (list && name && await action("update_setlist", { id: list.id, name })) {
+  async function finishSetlist() {
+    if (busy || chatPending || !$("setup-dialog").open) return;
+    const list = currentSetlist(), draft = $("setlist-rename").value;
+    const name = draft.trim(), generation = setupGeneration;
+    if (!list) return;
+    if (!name) { notify("A setlist needs a name.", true); $("setlist-rename").focus(); return; }
+    // An explicit draft still needs confirmation even if it matches our cached
+    // name: a previous save may have committed before its response was lost.
+    if ((name !== list.name || setlistRenameDrafts.has(list.id))
+      && !await action("update_setlist", { id: list.id, name })) return;
+    // A delayed save must not dismiss a newer editing session or newer typing.
+    if (generation === setupGeneration && $("setup-dialog").open && activeSetlist === list.id
+      && $("setlist-rename").value === draft) {
       setlistRenameDrafts.delete(list.id);
       renderLibrary();
+      $("setup-dialog").close();
     }
-  });
+  }
+  $("rename-setlist").addEventListener("click", () => { void finishSetlist(); });
+  $("finish-setlist").addEventListener("click", () => { void finishSetlist(); });
   $("delete-setlist").addEventListener("click", () => {
     const list = currentSetlist();
     if (list && window.confirm(`Delete setlist “${list.name}”? The songs stay in your library.`)) void action("delete_setlist", { id: list.id });

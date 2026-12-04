@@ -233,7 +233,6 @@ async def run():
         await page.locator("#setlist-rename").fill("Saturday")
         await page.locator("#rename-setlist").click()
         await expect(page.locator("#set-position")).to_contain_text("Saturday")
-        await page.keyboard.press("Escape")
         await expect(page.locator("#setup-dialog")).not_to_be_visible()
         await expect(page.locator("#open-setup")).to_be_focused()
         await page.locator("#mode-performance").click()

@@ -369,6 +369,14 @@ class Store:
                 db.execute("INSERT INTO songs VALUES (?, ?, ?)", (song_id, raw, self._now()))
                 db.execute("INSERT INTO library_state VALUES (1, ?, ?)", (song_id, json.dumps(DEFAULT_SETTINGS)))
                 db.execute("UPDATE history SET song_id=? WHERE song_id IS NULL", (song_id,))
+            # Speeds belong to songs, not the global display preferences. On the
+            # first migration keep the former speed for the currently open song;
+            # there is no historical per-song speed to infer for other songs.
+            db.execute("CREATE TABLE IF NOT EXISTS song_settings (song_id TEXT PRIMARY KEY, scroll_speed REAL NOT NULL)")
+            current, raw_settings = db.execute("SELECT current_song_id,settings FROM library_state WHERE id=1").fetchone()
+            legacy_speed = self._settings_patch({"scroll_speed": json.loads(raw_settings).get("scroll_speed", 24)})["scroll_speed"]
+            db.execute("INSERT OR IGNORE INTO song_settings SELECT id, CASE WHEN id=? THEN ? ELSE 24 END FROM songs",
+                       (current, legacy_speed))
 
     @contextmanager
     def connect(self):
@@ -386,6 +394,7 @@ class Store:
         doc = json.loads(raw)
         doc["revision"] = revision
         doc["song_id"] = db.execute("SELECT current_song_id FROM library_state WHERE id=1").fetchone()[0]
+        doc["scroll_speed"] = db.execute("SELECT scroll_speed FROM song_settings WHERE song_id=?", (doc["song_id"],)).fetchone()[0]
         doc["can_undo"] = bool(db.execute("SELECT 1 FROM history WHERE song_id=? LIMIT 1", (doc["song_id"],)).fetchone())
         return doc
 
@@ -409,8 +418,10 @@ class Store:
                 songs.append({"id": sid, "title": doc["title"], "artist": doc.get("artist", ""), "updated_at": updated_at})
             setlists = [{"id": sid, "name": name, "song_ids": json.loads(ids)}
                         for sid, name, ids in db.execute("SELECT id, name, song_ids FROM setlists ORDER BY rowid")]
+            effective_settings = json.loads(settings)
+            effective_settings["scroll_speed"] = db.execute("SELECT scroll_speed FROM song_settings WHERE song_id=?", (song_id,)).fetchone()[0]
             return {"revision": revision, "current_song_id": song_id, "songs": songs,
-                    "setlists": setlists, "settings": json.loads(settings)}
+                    "setlists": setlists, "settings": effective_settings}
 
     @staticmethod
     def _song_ids(db, value):
@@ -444,6 +455,7 @@ class Store:
                 new["title"] = text(args.get("title", old["title"][:193] + " (copy)"), "Title")
             song_id = uid()
             db.execute("INSERT INTO songs VALUES (?, ?, ?)", (song_id, json.dumps(new), self._now()))
+            db.execute("INSERT INTO song_settings VALUES (?, ?)", (song_id, old["scroll_speed"] if action == "duplicate_song" else 24))
         elif action == "open_song":
             song_id = text(args.get("id"), "Song ID", 100)
             row = db.execute("SELECT body FROM songs WHERE id=?", (song_id,)).fetchone()
@@ -455,6 +467,7 @@ class Store:
             if not db.execute("SELECT 1 FROM songs WHERE id=?", (target,)).fetchone():
                 raise Invalid("Song no longer exists.")
             db.execute("DELETE FROM songs WHERE id=?", (target,))
+            db.execute("DELETE FROM song_settings WHERE song_id=?", (target,))
             db.execute("DELETE FROM history WHERE song_id=?", (target,))
             for sid, ids in db.execute("SELECT id, song_ids FROM setlists").fetchall():
                 db.execute("UPDATE setlists SET song_ids=? WHERE id=?", (json.dumps([s for s in json.loads(ids) if s != target]), sid))
@@ -467,6 +480,7 @@ class Store:
                     song_id = uid()
                     new = apply_action(old, "new_song", {})
                     db.execute("INSERT INTO songs VALUES (?, ?, ?)", (song_id, json.dumps(new), self._now()))
+                    db.execute("INSERT INTO song_settings VALUES (?, 24)", (song_id,))
         elif action in ("create_setlist", "update_setlist", "delete_setlist"):
             if action == "create_setlist":
                 db.execute("INSERT INTO setlists VALUES (?, ?, ?)",
@@ -484,7 +498,10 @@ class Store:
                     db.execute("UPDATE setlists SET name=?,song_ids=? WHERE id=?", (name, json.dumps(ids), sid))
         elif action == "update_settings":
             settings = json.loads(db.execute("SELECT settings FROM library_state WHERE id=1").fetchone()[0])
-            settings.update(self._settings_patch(args))
+            patch = self._settings_patch(args)
+            if "scroll_speed" in patch:
+                db.execute("UPDATE song_settings SET scroll_speed=? WHERE song_id=?", (patch["scroll_speed"], song_id))
+            settings.update({key: value for key, value in patch.items() if key != "scroll_speed"})
             db.execute("UPDATE library_state SET settings=? WHERE id=1", (json.dumps(settings),))
         elif action != "save_song":
             raise Invalid(f"Unknown action: {action}")
@@ -512,7 +529,7 @@ class Store:
                 new = self._library_action(db, old, action, args)
             else:
                 new = apply_action(old, action, args)
-                old_content = {key: value for key, value in old.items() if key not in ("revision", "song_id", "can_undo")}
+                old_content = {key: value for key, value in old.items() if key not in ("revision", "song_id", "can_undo", "scroll_speed")}
                 # Repeated idempotent edits still advance the global fence, but
                 # must not hide real edits or evict their undo snapshots.
                 if new != old_content:
@@ -520,7 +537,7 @@ class Store:
                     db.execute("DELETE FROM history WHERE song_id=? AND seq NOT IN (SELECT seq FROM history WHERE song_id=? ORDER BY seq DESC LIMIT 100)",
                                (old["song_id"], old["song_id"]))
             # Transport metadata never becomes authoritative song content.
-            new = {key: value for key, value in new.items() if key not in ("revision", "song_id", "can_undo")}
+            new = {key: value for key, value in new.items() if key not in ("revision", "song_id", "can_undo", "scroll_speed")}
             raw = json.dumps(new)
             active_id = db.execute("SELECT current_song_id FROM library_state WHERE id=1").fetchone()[0]
             db.execute("UPDATE state SET revision=?,body=? WHERE id=1", (old["revision"] + 1, raw))

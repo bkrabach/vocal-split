@@ -40,6 +40,7 @@
   let mode = "performance";
   let settings = { font_size: 34, scroll_speed: 24, shared_alignment: "center" };
   let settingsDirty = false;
+  let speedEditContext = null;
   let scrolling = false;
   let scrollFrame = null;
   let previousFrame = null;
@@ -135,6 +136,7 @@
       anchor = null;
     }
     state = data;
+    if (Number.isFinite(data.scroll_speed) && (!speedEditContext || changedSong || settingsDirty)) applyScrollSpeed(data.scroll_speed);
     const ids = new Set(allLines().map((line) => line.id));
     selected = new Set([...selected].filter((id) => ids.has(id)));
     if (!ids.has(anchor)) anchor = null;
@@ -518,7 +520,7 @@
   }
   function applySettings(value = {}) {
     settings.font_size = Math.max(20, Math.min(80, Number(value.font_size) || 34));
-    settings.scroll_speed = Math.max(1, Math.min(120, Number(value.scroll_speed) || 24));
+    if (!speedEditContext) applyScrollSpeed(state?.scroll_speed ?? value.scroll_speed);
     const previousAlignment = settings.shared_alignment;
     settings.shared_alignment = alignment(value.shared_alignment, "center");
     $("shared-alignment").value = settings.shared_alignment;
@@ -529,6 +531,11 @@
     document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
     applyMode(value.mode || mode);
     if (state && previousAlignment !== settings.shared_alignment) preserveFocus(renderSections);
+  }
+  function applyScrollSpeed(value) {
+    settings.scroll_speed = Math.max(1, Math.min(120, Number(value) || 24));
+    $("scroll-speed").value = settings.scroll_speed;
+    $("scroll-speed-value").value = settings.scroll_speed;
   }
   async function saveSettings(changes) {
     settingsDirty = true;
@@ -670,6 +677,7 @@
       if (sequence !== librarySequence || disposed) return;
       if (!Array.isArray(data.songs) || !Array.isArray(data.setlists)) throw new Error("Invalid library response.");
       if (library && data.revision < library.revision) return;
+      if (state && (data.revision < state.revision || data.current_song_id !== state.song_id)) return;
       library = data;
       if (activeSetlist && !currentSetlist()) activeSetlist = "";
       if (!settingsDirty) applySettings(data.settings);
@@ -939,11 +947,25 @@
   ["font-size", "scroll-speed"].forEach((id) => {
     const key = id.replace("-", "_");
     $(id).addEventListener("input", () => {
+      if (id === "scroll-speed" && !speedEditContext) speedEditContext = { songId: state?.song_id, revision: state?.revision };
       settings[key] = Number($(id).value);
       $(`${id}-value`).value = $(id).value;
       if (id === "font-size") document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
     });
-    $(id).addEventListener("change", () => { void saveSettings({ [key]: settings[key] }); });
+    $(id).addEventListener("change", async () => {
+      if (id !== "scroll-speed") { void saveSettings({ [key]: settings[key] }); return; }
+      const context = speedEditContext || { songId: state?.song_id, revision: state?.revision };
+      const speed = settings.scroll_speed;
+      speedEditContext = null;
+      if (!state || context.songId !== state.song_id) {
+        if (state) applyScrollSpeed(state.scroll_speed);
+        notify("The song changed. Adjust the speed for the currently open song.", true);
+        return;
+      }
+      settingsDirty = true;
+      try { await action("update_settings", { scroll_speed: speed }, context.revision); }
+      finally { settingsDirty = false; applyScrollSpeed(state?.scroll_speed ?? library?.settings.scroll_speed); await loadLibrary(); }
+    });
   });
   document.addEventListener("wheel", () => { if (scrolling) pauseScroll(); }, { passive: true });
   document.addEventListener("touchstart", (event) => { if (scrolling && !event.target.closest(".performance-toolbar")) pauseScroll(); }, { passive: true });

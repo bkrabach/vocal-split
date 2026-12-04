@@ -206,6 +206,7 @@ class MigrationTests(unittest.TestCase):
             store = Store(path)
             result = store.read()
             song_id = result.pop("song_id")
+            self.assertEqual(result.pop("scroll_speed"), 24)
             self.assertEqual(result, original)
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute("SELECT revision,body FROM state").fetchone(), (19, raw))

@@ -35,6 +35,7 @@ jobs:
         run: |
           python tests/feedback_ui_smoke.py
           python tests/feedback_integration.py
+          python tests/song_speed_smoke.py
           python tests/docked_split_smoke.py
           python tests/draft_race_smoke.py
           python tests/site_smoke.py

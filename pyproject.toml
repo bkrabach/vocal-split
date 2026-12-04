@@ -18,3 +18,7 @@ vocal-split-setup = "vocal_split.setup_agent:main"
 
 [tool.setuptools.package-data]
 vocal_split = ["static/*"]
+
+[tool.setuptools.packages.find]
+include = ["vocal_split*"]
+exclude = ["site*", "tests*"]

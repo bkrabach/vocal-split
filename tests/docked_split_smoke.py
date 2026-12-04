@@ -7,6 +7,7 @@ Backend HTTP/persistence verification is owned by the integration suite.
 import asyncio
 import copy
 import json
+import re
 from pathlib import Path
 
 from playwright.async_api import async_playwright, expect
@@ -232,7 +233,10 @@ async def scenario(browser, width, height, fallback=False):
     fixture.revision += 1
     fixture.fail_next = True
     await tap(page, "#confirm-split")
-    await expect(page.locator("#split-status")).to_contain_text("not confirmed")
+    # A polling tick may observe the conflict before submission; both guarded
+    # paths preserve the draft and refuse replay.
+    await expect(page.locator("#split-status")).to_contain_text(re.compile("not confirmed|sheet changed"))
+    fixture.fail_next = False
     await expect(page.locator("#split-source")).to_have_value(EMOJI)
     await expect(page.locator("#split-before")).to_have_text("Sing 😀 together,")
     before = len(fixture.calls)

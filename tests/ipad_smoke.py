@@ -154,11 +154,10 @@ async def run():
         await page.locator("#scroll-toggle").tap()
         await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "true")
         await page.mouse.wheel(0, 5)
-        await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "false")
-        await page.locator("#scroll-toggle").click()
+        await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "true")
         await page.dispatch_event("body", "touchstart")
-        await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "false")
-        await page.locator("#scroll-toggle").click()
+        await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "true")
+        await page.dispatch_event("body", "touchend")
         await page.evaluate("Object.defineProperty(document, 'hidden', {configurable:true,value:true}); document.dispatchEvent(new Event('visibilitychange'))")
         await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "false")
         await page.evaluate("Object.defineProperty(document, 'hidden', {configurable:true,value:false}); document.dispatchEvent(new Event('visibilitychange'))")
@@ -169,7 +168,7 @@ async def run():
         await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "false")
         await expect(page.locator("#mode-assignment")).to_be_enabled()
         assert fixture.songs["song1"] == original
-        checks.append("Font/speed settings persist via contract without lyric edits; time-based scroll moves, pauses for wheel/touch/hidden/mode switch, Top resets")
+        checks.append("Font/speed persist; manual wheel/touch keeps scrolling; hidden/mode switch pauses, Top resets")
         await page.locator("button.lyric-line").nth(0).tap()
         await page.locator("button.lyric-line").nth(1).tap()
         await expect(page.locator("#selected-count")).to_have_text("2 lines selected")
@@ -302,8 +301,6 @@ async def run():
         await page.locator("#scroll-toggle").click()
         # Click scrolls toolbar into view, which remains sticky; explicitly put the sheet at its end.
         await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
-        await page.dispatch_event("body", "wheel")
-        await page.locator("#scroll-toggle").click()
         await expect(page.locator("#scroll-status")).to_have_text("End of song")
         for width, height, name in ((768, 1024, "portrait"), (1024, 768, "landscape"), (390, 844, "phone")):
             await page.set_viewport_size({"width": width, "height": height})

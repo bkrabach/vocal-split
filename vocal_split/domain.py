@@ -377,6 +377,13 @@ class Store:
             legacy_speed = self._settings_patch({"scroll_speed": json.loads(raw_settings).get("scroll_speed", 24)})["scroll_speed"]
             db.execute("INSERT OR IGNORE INTO song_settings SELECT id, CASE WHEN id=? THEN ? ELSE 24 END FROM songs",
                        (current, legacy_speed))
+            # Stable singer IDs are shared by inherited/duplicated song rosters.
+            # Keep their presentation separate from per-song lyric snapshots.
+            db.execute("CREATE TABLE IF NOT EXISTS vocalist_styles (id TEXT PRIMARY KEY, color TEXT NOT NULL, alignment TEXT NOT NULL)")
+            # Prefer the currently visible choices if legacy song copies differ.
+            self._seed_styles(db, json.loads(db.execute("SELECT body FROM state WHERE id=1").fetchone()[0]))
+            for (raw,) in db.execute("SELECT body FROM songs ORDER BY updated_at DESC,id").fetchall():
+                self._seed_styles(db, json.loads(raw))
 
     @contextmanager
     def connect(self):
@@ -389,6 +396,30 @@ class Store:
             db.close()
 
     @staticmethod
+    def _seed_styles(db, doc):
+        for index, singer in enumerate(doc["vocalists"]):
+            db.execute("INSERT OR IGNORE INTO vocalist_styles VALUES (?, ?, ?)",
+                       (singer["id"], color(singer["color"]),
+                        alignment(singer.get("alignment", "left" if index % 2 == 0 else "right"))))
+
+    @staticmethod
+    def _with_styles(db, doc):
+        styles = {sid: (shade, align) for sid, shade, align in db.execute("SELECT id,color,alignment FROM vocalist_styles")}
+        for singer in doc["vocalists"]:
+            if singer["id"] in styles:
+                singer["color"], singer["alignment"] = styles[singer["id"]]
+        return doc
+
+    @staticmethod
+    def _song_content(doc):
+        result = {key: copy.deepcopy(value) for key, value in doc.items()
+                  if key not in ("revision", "song_id", "can_undo", "scroll_speed")}
+        for singer in result["vocalists"]:
+            singer.pop("color", None)
+            singer.pop("alignment", None)
+        return result
+
+    @staticmethod
     def _read(db):
         revision, raw = db.execute("SELECT revision, body FROM state WHERE id=1").fetchone()
         doc = json.loads(raw)
@@ -396,7 +427,7 @@ class Store:
         doc["song_id"] = db.execute("SELECT current_song_id FROM library_state WHERE id=1").fetchone()[0]
         doc["scroll_speed"] = db.execute("SELECT scroll_speed FROM song_settings WHERE song_id=?", (doc["song_id"],)).fetchone()[0]
         doc["can_undo"] = bool(db.execute("SELECT 1 FROM history WHERE song_id=? LIMIT 1", (doc["song_id"],)).fetchone())
-        return doc
+        return Store._with_styles(db, doc)
 
     def read(self):
         with self.connect() as db:
@@ -529,13 +560,21 @@ class Store:
                 new = self._library_action(db, old, action, args)
             else:
                 new = apply_action(old, action, args)
-                old_content = {key: value for key, value in old.items() if key not in ("revision", "song_id", "can_undo", "scroll_speed")}
+                if action == "update_vocalist" and ("color" in args or "alignment" in args):
+                    singer = next(v for v in new["vocalists"] if v["id"] == text(args.get("id"), "Vocalist ID", 100))
+                    db.execute("UPDATE vocalist_styles SET color=?,alignment=? WHERE id=?",
+                               (singer["color"], singer["alignment"], singer["id"]))
+                old_content = self._song_content(old)
                 # Repeated idempotent edits still advance the global fence, but
                 # must not hide real edits or evict their undo snapshots.
-                if new != old_content:
+                if self._song_content(new) != old_content:
                     db.execute("INSERT INTO history(body, song_id) VALUES (?, ?)", (json.dumps(old), old["song_id"]))
                     db.execute("DELETE FROM history WHERE song_id=? AND seq NOT IN (SELECT seq FROM history WHERE song_id=? ORDER BY seq DESC LIMIT 100)",
                                (old["song_id"], old["song_id"]))
+            # Imports/undo can introduce singers, but old snapshots never reset
+            # an existing singer's global style.
+            self._seed_styles(db, new)
+            new = self._with_styles(db, new)
             # Transport metadata never becomes authoritative song content.
             new = {key: value for key, value in new.items() if key not in ("revision", "song_id", "can_undo", "scroll_speed")}
             raw = json.dumps(new)

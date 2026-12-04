@@ -41,11 +41,13 @@
     <section class="assignment-panel" aria-labelledby="assignment-heading">
       <div class="panel-title"><h2 id="assignment-heading">Assign voices</h2></div>
       <div class="selection-summary"><strong id="selected-count">No lines selected</strong><button id="clear-selection" class="text-button" disabled>Deselect</button></div>
+      <button id="merge-lines" class="quiet full-width" disabled>Combine selected lines</button>
+      <p id="combine-preview" class="fine-print" role="status" hidden></p>
       <fieldset id="assignment-options" aria-describedby="assignment-help" disabled><legend class="sr-only">Vocalists for selected lines</legend><div id="assignment-choices"></div></fieldset>
       <div class="assignment-quick"><button id="all-singers" class="text-button" disabled>Choose everyone</button><button id="no-singers" class="text-button" disabled>Choose none</button></div>
       <button id="apply-assignment" class="primary full-width" disabled>Apply to selected lines</button><button id="clear-assignment" class="quiet full-width" disabled>Clear assignments</button>
       <div class="button-row"><button id="hide-selected" class="quiet" disabled>Hide selected</button><button id="show-selected" class="quiet" disabled>Show selected</button></div>
-      <div class="phrase-tools"><h3>Shape phrases</h3><div class="button-row"><button id="merge-lines" class="quiet" disabled>Merge selected</button><button id="edit-line" class="quiet" disabled>Edit line</button><button id="split-line" class="quiet" disabled>Split line</button><button id="undo" class="quiet" disabled>↶ Undo</button></div>
+      <div class="phrase-tools"><h3>Shape phrases</h3><div class="button-row"><button id="edit-line" class="quiet" disabled>Edit line</button><button id="split-line" class="quiet" disabled>Split line</button><button id="undo" class="quiet" disabled>↶ Undo</button></div>
         <label for="collapse-scope">Auto-collapse scope<select id="collapse-scope"><option value="">Entire song</option></select></label>
         <label class="range-control" for="max-chars">Phrase length <output id="max-chars-value" for="max-chars">72</output><input id="max-chars" type="range" min="30" max="200" value="72"></label>
         <button id="auto-collapse" class="quiet full-width" disabled>Auto-collapse phrases</button>

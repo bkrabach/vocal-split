@@ -33,6 +33,7 @@ TOOLS = [
 TOOLS[0]["description"] += " Vocalists may have alignment left|center|right; absent means alternating left/right by roster order."
 TOOLS[2]["description"] += " add_vocalist also accepts alignment?; update_vocalist accepts alignment? (left|center|right). update_settings also accepts shared_alignment:left|center|right (default center for multi-singer lines). Alignment edits preserve lyric content."
 TOOLS[2]["description"] += " update_settings scroll_speed is saved for the current song only (1..120 pixels/second). Opening a song restores its own speed; new songs start at 24, duplicate songs inherit the source speed. Font size, mode, theme and shared alignment remain global."
+TOOLS[2]["description"] += " Singer color and alignment are global per stable vocalist ID across all saved songs. update_vocalist changes those preferences everywhere that singer appears; names, membership and line assignments stay song-specific. Song Undo does not revert global style preferences."
 
 
 def execute(store, name, args):

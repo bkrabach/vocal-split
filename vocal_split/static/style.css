@@ -76,5 +76,12 @@ body.performance .lyric-line .line-text{flex-basis:100%}
   #assistant-dialog .chat-log{height:120px;min-height:54px}
   #assistant-dialog .live-controls{position:sticky;bottom:0;background:var(--paper);padding-bottom:6px;z-index:2}
 }
+:root{--header-height:68px;--chrome-height:128px}
+.app-header{position:sticky;top:0;z-index:7}
+.performance-toolbar{top:var(--header-height);z-index:6}
+.assignment-tray{top:calc(var(--chrome-height) + 12px);max-height:calc(100dvh - var(--chrome-height) - 28px)}
+.sheet-panel{scroll-margin-top:calc(var(--chrome-height) + 12px)}
+#combine-preview{max-height:120px;overflow:auto;overflow-wrap:anywhere;padding:8px;background:var(--surface);border-radius:6px}
+@media(max-width:600px){.assignment-tray{position:static;max-height:none}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
 @media print{.app-header,.performance-toolbar,.assignment-tray,.notice,.skip-link,.sheet-guidance,.section-select,dialog,.sheet-footer,.section-collapse{display:none!important}.sheet-panel{padding:0!important}.song-heading{margin:0 0 20px}.song-title,.song-heading h1{font-size:30pt}.sections{padding:0}.lyric-section{break-inside:avoid;margin-top:16px}.section-label{font-size:10pt}.lyric-line{padding:4px 0;margin:0;width:100%;border:0!important;box-shadow:none!important}.line-text{font-size:13pt!important}.line-voices{max-width:40%}.lyric-section.is-assigned,.lyric-line.is-assigned{background:var(--assignment-fill)!important;print-color-adjust:exact;-webkit-print-color-adjust:exact}input{border:0!important;background:transparent!important}a{text-decoration:none}@page{margin:16mm}}

@@ -21,7 +21,7 @@ class AlignmentTests(unittest.TestCase):
 
     def test_legacy_read_does_not_rewrite_song(self):
         before = self.store.read()
-        self.assertNotIn('alignment', before['vocalists'][0])
+        self.assertEqual(before['vocalists'][0]['alignment'], 'left')
         self.assertEqual(validate_document(before)['vocalists'], before['vocalists'])
         with self.store.connect() as db:
             body = db.execute('select body from state where id=1').fetchone()[0]
@@ -39,8 +39,9 @@ class AlignmentTests(unittest.TestCase):
         doc = self.act('update_vocalist', {'id': first['id'], 'alignment': 'center'})
         self.assertEqual(doc['vocalists'][0], {**first, 'alignment': 'center'})
         self.assertEqual(Store(self.path).read(), doc)
+        self.act('update_song', {'title': 'Temporary title'})
         restored = self.act('undo', {})
-        self.assertEqual(restored['vocalists'][0], first)
+        self.assertEqual(restored['vocalists'][0], {**first, 'alignment': 'center'})
         copied = self.act('duplicate_song', {})
         self.assertEqual(copied['vocalists'], restored['vocalists'])
 

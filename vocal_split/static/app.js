@@ -45,6 +45,9 @@
   let scrollFrame = null;
   let previousFrame = null;
   let scrollPosition = 0;
+  let lastWrittenScroll = 0;
+  let manualScrollUntil = 0;
+  const scrollTouches = new Set();
   let wakeLock = null;
   let editLineId = null;
   let editContext = null;
@@ -238,6 +241,7 @@
       swatch.type = "color";
       swatch.value = color(singer.color);
       swatch.setAttribute("aria-label", `Color for ${singer.name}`);
+      swatch.title = "Singer color · all songs";
       swatch.dataset.focusKey = `color-${singer.id}`;
       swatch.addEventListener("change", () => { void action("update_vocalist", { id: singer.id, color: swatch.value }); });
       const name = el("input", "singer-name");
@@ -260,7 +264,7 @@
       top.append(swatch, name, remove);
       const count = allLines().filter((line) => line.vocalist_ids.includes(singer.id)).length;
       card.append(top, el("div", "singer-lines", `${count} ${count === 1 ? "line" : "lines"} assigned`));
-      const alignLabel = el("label", "singer-alignment", "Lyric alignment");
+      const alignLabel = el("label", "singer-alignment", "Lyric alignment · all songs");
       const align = el("select");
       align.dataset.singerAlignment = singer.id;
       align.dataset.focusKey = `alignment-${singer.id}`;
@@ -430,10 +434,14 @@
     });
     $("selected-count").textContent = selected.size ? `${selected.size} ${selected.size === 1 ? "line" : "lines"} selected` : "No lines selected";
     $("tray-count").textContent = selected.size ? `${selected.size} selected` : "No selection";
-    $("selection-hint").textContent = selected.size ? `${selected.size} selected · Assign & edit →` : "Select lines to assign or edit.";
+    $("selection-hint").textContent = selected.size ? `${selected.size} selected · Combine or assign →` : "Tap adjacent lines to select them, then Combine selected lines.";
     $("chat-context").textContent = selected.size ? `${selected.size} selected ${selected.size === 1 ? "line" : "lines"}` : "Whole song context";
     $("assignment-choices").replaceChildren();
     const lines = allLines().filter((line) => selected.has(line.id));
+    $("combine-preview").hidden = lines.length < 2;
+    $("combine-preview").textContent = lines.length < 2 ? "" : combineSelection().valid
+      ? `Combined preview: ${joinPhrases(lines.map((line) => line.text))}`
+      : "To combine, select adjacent lines in one section with the same voices and hidden setting.";
     state.vocalists.forEach((singer) => {
       const label = el("label", "assignment-choice");
       const check = el("input");
@@ -545,6 +553,8 @@
   }
   function pauseScroll(message = "Paused") {
     scrolling = false;
+    scrollTouches.clear();
+    manualScrollUntil = 0;
     cancelAnimationFrame(scrollFrame);
     scrollFrame = null;
     previousFrame = null;
@@ -555,6 +565,16 @@
   }
   function animateScroll(time) {
     if (!scrolling || document.hidden || mode !== "performance") { pauseScroll(); return; }
+    // Give manual gestures and momentum room without turning playback off.
+    // Once they settle, continue from the visible position, never the old one.
+    if (scrollTouches.size || performance.now() < manualScrollUntil) {
+      scrollPosition = window.scrollY;
+      lastWrittenScroll = window.scrollY;
+      previousFrame = time;
+      scrollFrame = requestAnimationFrame(animateScroll);
+      return;
+    }
+    if (Math.abs(window.scrollY - lastWrittenScroll) > 1) scrollPosition = window.scrollY;
     if (previousFrame !== null) {
       const elapsed = time - previousFrame;
       // A background or stalled frame must not jump the sheet forward.
@@ -562,6 +582,7 @@
         scrollPosition += elapsed * settings.scroll_speed / 1000;
         const end = Math.max(0, document.documentElement.scrollHeight - innerHeight);
         window.scrollTo({ top: Math.min(scrollPosition, end), behavior: "instant" });
+        lastWrittenScroll = window.scrollY;
         if (scrollPosition >= end) { pauseScroll("End of song"); return; }
       }
     }
@@ -577,6 +598,7 @@
     scrolling = true;
     previousFrame = null;
     scrollPosition = window.scrollY;
+    lastWrittenScroll = window.scrollY;
     $("scroll-toggle").textContent = "Pause scroll";
     $("scroll-toggle").setAttribute("aria-pressed", "true");
     $("scroll-status").textContent = "Scrolling";
@@ -769,15 +791,23 @@
     state.sections.forEach((section) => $("collapse-scope").append(new Option(section.label, section.id)));
     if ([...$("collapse-scope").options].some((item) => item.value === value)) $("collapse-scope").value = value;
   }
-  function mergeSelection() {
+  function joinPhrases(phrases) {
+    return phrases.reduce((result, phrase, index) => !index ? phrase.trim()
+      : result + (/[,.;:!?…]["'’”)]*$/.test(result) ? " " : ", ") + phrase.trim(), "");
+  }
+  function combineSelection() {
     const sections = state.sections.filter((section) => section.lines.some((line) => selected.has(line.id)));
     const lines = sections[0]?.lines || [];
     const indices = lines.flatMap((line, index) => selected.has(line.id) ? [index] : []);
     const chosen = lines.filter((line) => selected.has(line.id));
     const signature = (line) => [...line.vocalist_ids].sort().join("\u0000");
-    if (sections.length !== 1 || chosen.length < 2 || indices.at(-1) - indices[0] + 1 !== chosen.length
-      || !chosen.every((line) => signature(line) === signature(chosen[0]) && Boolean(line.hidden) === Boolean(chosen[0].hidden))) {
-      notify("Choose adjacent lines in one section with the same voices and hidden setting. Different singers, visibility or section breaks cannot be merged.", true);
+    return { chosen, valid: sections.length === 1 && chosen.length >= 2 && indices.at(-1) - indices[0] + 1 === chosen.length
+      && chosen.every((line) => signature(line) === signature(chosen[0]) && Boolean(line.hidden) === Boolean(chosen[0].hidden)) };
+  }
+  function mergeSelection() {
+    const { chosen, valid } = combineSelection();
+    if (!valid) {
+      notify("Choose adjacent lines in one section with the same voices and hidden setting. Assign the same voices first if needed, then combine. Section breaks are kept.", true);
       return;
     }
     void action("merge_lines", { line_ids: chosen.map((line) => line.id) });
@@ -967,16 +997,33 @@
       finally { settingsDirty = false; applyScrollSpeed(state?.scroll_speed ?? library?.settings.scroll_speed); await loadLibrary(); }
     });
   });
-  document.addEventListener("wheel", () => { if (scrolling) pauseScroll(); }, { passive: true });
-  document.addEventListener("touchstart", (event) => { if (scrolling && !event.target.closest(".performance-toolbar")) pauseScroll(); }, { passive: true });
-  document.addEventListener("pointerdown", (event) => {
-    if (scrolling && !event.target.closest(".performance-toolbar")) pauseScroll();
+  function manualScroll() { if (scrolling) manualScrollUntil = performance.now() + 140; }
+  document.addEventListener("wheel", manualScroll, { passive: true });
+  document.addEventListener("touchstart", (event) => {
+    if (event.target.closest(".performance-toolbar,dialog")) return;
+    for (const touch of event.changedTouches || []) scrollTouches.add(touch.identifier);
+    manualScroll();
+  }, { passive: true });
+  ["touchend", "touchcancel"].forEach((type) => document.addEventListener(type, (event) => {
+    for (const touch of event.changedTouches || []) scrollTouches.delete(touch.identifier);
+    manualScroll();
+  }, { passive: true }));
+  window.addEventListener("scroll", () => {
+    if (scrolling && Math.abs(window.scrollY - lastWrittenScroll) > 1) manualScroll();
   }, { passive: true });
   document.addEventListener("keydown", (event) => {
     if (scrolling && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)
-      && !event.target.matches("input,textarea,select,button")) pauseScroll();
+      && !event.target.matches("input,textarea,select,button")) manualScroll();
   });
-  window.addEventListener("resize", () => { if (scrolling) pauseScroll(); });
+  window.addEventListener("resize", () => {
+    // Browser chrome may resize the viewport during an iPad swipe. Keep
+    // playback on and rebase to the visible sheet instead of stopping it.
+    if (scrolling) {
+      scrollPosition = lastWrittenScroll = window.scrollY;
+      previousFrame = null;
+      manualScroll();
+    }
+  });
   $("library-filter").addEventListener("input", renderLibrary);
   $("setlist-filter").addEventListener("change", () => rememberSetlist($("setlist-filter").value));
   $("save-song").addEventListener("click", () => { void action("save_song"); });
@@ -1397,6 +1444,17 @@
   };
 
   async function init() {
+    const header = document.querySelector(".app-header");
+    const toolbar = document.querySelector(".performance-toolbar");
+    const measureChrome = () => {
+      document.documentElement.style.setProperty("--header-height", `${header.getBoundingClientRect().height}px`);
+      document.documentElement.style.setProperty("--chrome-height", `${header.getBoundingClientRect().height + toolbar.getBoundingClientRect().height}px`);
+    };
+    measureChrome();
+    if (window.ResizeObserver) {
+      const observer = new ResizeObserver(measureChrome);
+      observer.observe(header); observer.observe(toolbar);
+    } else window.addEventListener("resize", measureChrome);
     configureSpeech();
     await Promise.all([
       api("/api/state").then((data) => { acceptState(data); saved("All changes saved"); }).catch((error) => {

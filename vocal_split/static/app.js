@@ -1,0 +1,1395 @@
+"use strict";
+
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let state = null;
+  let selected = new Set();
+  let assignmentDraft = null;
+  let anchor = null;
+  let busy = false;
+  let chatPending = false;
+  let agentReady = false;
+  let liveActive = false;
+  let polling = false;
+  let disposed = false;
+  let noticeTimer = null;
+  let previewSequence = 0;
+  let previewSource = null;
+  let previewPending = false;
+  let previewUnresolved = false;
+  let importSession = 0;
+  let recognition = null;
+  let listening = false;
+  let finalSpeech = "";
+  let speechFailed = false;
+  let speechContext = null;
+  let pollingTimer = null;
+  const browserId = crypto.randomUUID();
+  const performanceResults = new Map();
+  let performanceTimer = null;
+  let performancePolling = false;
+  let performanceSupported = true;
+  let performanceError = "";
+  let statusTicks = 0;
+  let connectionInterrupted = false;
+  let library = null;
+  let librarySequence = 0;
+  let searchSequence = 0;
+  let activeSetlist = "";
+  try { activeSetlist = localStorage.getItem("vocal-split-setlist") || ""; } catch { /* storage is optional */ }
+  let mode = "performance";
+  let settings = { font_size: 34, scroll_speed: 24, shared_alignment: "center" };
+  let settingsDirty = false;
+  let scrolling = false;
+  let scrollFrame = null;
+  let previousFrame = null;
+  let scrollPosition = 0;
+  let wakeLock = null;
+  let editLineId = null;
+  let editContext = null;
+  let editDraftGeneration = 0;
+  let splitDraft = null;
+  let splitGeneration = 0;
+  const dialogOpeners = new Map();
+  const setlistRenameDrafts = new Map();
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function notify(text, error = false) {
+    clearTimeout(noticeTimer);
+    $("notice").textContent = text;
+    $("notice").classList.toggle("error", error);
+    $("notice").hidden = false;
+    noticeTimer = setTimeout(() => { $("notice").hidden = true; }, error ? 12000 : 6500);
+  }
+  function saved(text) { $("save-status").textContent = text; }
+  function allLines() { return state ? state.sections.flatMap((section) => section.lines) : []; }
+  function color(value) { return /^#[0-9a-f]{6}$/i.test(value || "") ? value : "#95aa7b"; }
+  function assignedVoices(line) {
+    const ids = new Set(line.vocalist_ids);
+    return state.vocalists.filter((singer) => ids.has(singer.id));
+  }
+  function alignment(value, fallback) { return ["left", "center", "right"].includes(value) ? value : fallback; }
+  function singerAlignment(singer) {
+    return alignment(singer.alignment, state.vocalists.indexOf(singer) % 2 ? "right" : "left");
+  }
+  function lineAlignment(line) {
+    const voices = assignedVoices(line);
+    return !voices.length ? "left" : voices.length === 1 ? singerAlignment(voices[0]) : settings.shared_alignment;
+  }
+  function tintAssignment(node, voices) {
+    if (!voices.length) return;
+    // Mix with the sheet's paper in sRGB, keeping even black/custom colors soft
+    // enough for dark text. Use roster order so equivalent sets look identical.
+    const tints = voices.map((singer) => {
+      const hex = color(singer.color).slice(1);
+      const rgb = [0, 2, 4].map((offset, index) => Math.round(
+        parseInt(hex.slice(offset, offset + 2), 16) * 0.28 + [250, 248, 243][index] * 0.72,
+      ));
+      return `rgb(${rgb.join(", ")})`;
+    });
+    // Pixel stops keep the diagonal rhythm consistent on a phone or a whole
+    // section. Returning to the first tint makes the repeating seam soft too.
+    const stops = [...tints, tints[0]].map((tint, index) => `${tint} ${index * 32}px`);
+    node.classList.add("is-assigned");
+    node.style.setProperty("--assignment-fill", tints.length === 1
+      ? `linear-gradient(${tints[0]}, ${tints[0]})`
+      : `repeating-linear-gradient(135deg, ${stops.join(", ")})`);
+  }
+  function safeSource(value) {
+    try { const url = new URL(value); return ["https:", "http:"].includes(url.protocol) ? url.href : null; }
+    catch { return null; }
+  }
+  async function api(path, options = {}) {
+    const response = await fetch(path, { cache: "no-store", ...options, headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers } });
+    let data;
+    try { data = await response.json(); }
+    catch { throw new Error(`The server returned an unreadable response (${response.status}).`); }
+    if (!response.ok) {
+      const error = new Error(data.error || `Request failed (${response.status}).`);
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  }
+  function validDocument(data) {
+    return data && Number.isInteger(data.revision) && typeof data.title === "string" && typeof data.artist === "string"
+      && Array.isArray(data.vocalists) && data.vocalists.every((v) => v && typeof v.id === "string" && typeof v.name === "string" && typeof v.color === "string")
+      && Array.isArray(data.sections) && data.sections.every((s) => s && typeof s.id === "string" && typeof s.label === "string" && Array.isArray(s.lines)
+        && s.lines.every((line) => line && typeof line.id === "string" && typeof line.text === "string"
+          && (line.hidden === undefined || typeof line.hidden === "boolean")
+          && Array.isArray(line.vocalist_ids) && line.vocalist_ids.every((id) => typeof id === "string")));
+  }
+  function acceptState(data) {
+    if (!validDocument(data)) throw new Error("The arrangement data is incomplete. Your current sheet was not replaced.");
+    if (state && data.revision < state.revision) return;
+    const changedSong = state && data.song_id && state.song_id !== data.song_id;
+    if (changedSong) {
+      pauseScroll();
+      selected.clear();
+      assignmentDraft = null;
+      anchor = null;
+    }
+    state = data;
+    const ids = new Set(allLines().map((line) => line.id));
+    selected = new Set([...selected].filter((id) => ids.has(id)));
+    if (!ids.has(anchor)) anchor = null;
+    render();
+    if (changedSong) window.scrollTo({ top: 0, behavior: "instant" });
+    window.dispatchEvent(new CustomEvent("vocal-split-context"));
+  }
+  async function conflict(error) {
+    if (error.status === 409) {
+      try {
+        acceptState(await api("/api/state"));
+        await loadLibrary();
+        saved("Latest version loaded");
+        notify("The arrangement changed elsewhere. The latest sheet is loaded; review it and try your change again.", true);
+      } catch {
+        saved("Could not reload");
+        notify("The arrangement changed elsewhere, but the latest version could not be loaded. Wait for the connection before trying your change again.", true);
+      }
+    } else {
+      saved("Change not confirmed");
+      notify(`${error.message} If the connection was lost, check the sheet before trying again.`, true);
+    }
+  }
+  async function action(name, args = {}, expectedRevision = null) {
+    if (!state || busy || chatPending) return false;
+    const focus = captureFocus();
+    busy = true;
+    saved("Saving…");
+    updateControls();
+    try {
+      const revision = expectedRevision ?? (["update_setlist", "delete_setlist"].includes(name) && library ? library.revision : state.revision);
+      const data = await api("/api/actions", { method: "POST", body: JSON.stringify({ action: name, args, expected_revision: revision }) });
+      if (name === "assign_lines" || name === "new_song" || name === "import_lyrics" || name === "restore_document") assignmentDraft = null;
+      acceptState(data);
+      saved("All changes saved");
+      await loadLibrary();
+      return true;
+    } catch (error) { await conflict(error); return false; }
+    finally { busy = false; updateControls(); restoreFocus(focus, true); }
+  }
+
+  function captureFocus() {
+    const active = document.activeElement;
+    return {
+      node: active,
+      id: active?.id,
+      key: active?.dataset?.focusKey,
+      start: active && typeof active.selectionStart === "number" ? active.selectionStart : null,
+      end: active && typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+    };
+  }
+  function restoreFocus(focus, onlyIfLost = false) {
+    if (!focus) return;
+    const active = document.activeElement;
+    const sameControl = active === focus.node || (focus.id && active?.id === focus.id) || (focus.key && active?.dataset?.focusKey === focus.key);
+    if (onlyIfLost && active !== document.body && !sameControl) return;
+    const replacement = focus.key
+      ? [...document.querySelectorAll("[data-focus-key]")].find((node) => node.dataset.focusKey === focus.key)
+      : focus.id ? $(focus.id) : null;
+    if (replacement && !replacement.disabled) {
+      replacement.focus({ preventScroll: true });
+      if (focus.start !== null && ["text", "search", "url", "textarea"].includes(replacement.type)) replacement.setSelectionRange(focus.start, focus.end);
+    }
+  }
+  function preserveFocus(callback) {
+    const focus = captureFocus();
+    callback();
+    restoreFocus(focus);
+  }
+  function render() {
+    preserveFocus(() => {
+      document.title = `${state.title || "Untitled song"} — Vocal Split`;
+      $("song-title").value = state.title;
+      $("song-artist").value = state.artist;
+      $("performance-title").textContent = state.title || "Untitled song";
+      $("performance-artist").textContent = state.artist;
+      const source = state.source_url ? safeSource(state.source_url) : null;
+      $("source-link").hidden = !source;
+      if (source) $("source-link").href = source;
+      else $("source-link").removeAttribute("href");
+      const performed = allLines().filter((line) => !line.hidden);
+      const hiddenCount = allLines().length - performed.length;
+      $("line-count").textContent = `${performed.length} lines${hiddenCount ? ` · ${hiddenCount} hidden` : ""} · ${state.sections.filter((section) => section.lines.some((line) => !line.hidden)).length} sections`;
+      renderSingers();
+      renderSections();
+      renderSelection();
+      renderCollapseScope();
+      renderNavigation();
+    });
+    updateControls();
+  }
+  function renderSingers() {
+    $("singers").replaceChildren();
+    $("singer-count").textContent = String(state.vocalists.length).padStart(2, "0");
+    state.vocalists.forEach((singer) => {
+      const card = el("div", "singer-card");
+      const top = el("div", "singer-top");
+      const swatch = el("input");
+      swatch.type = "color";
+      swatch.value = color(singer.color);
+      swatch.setAttribute("aria-label", `Color for ${singer.name}`);
+      swatch.dataset.focusKey = `color-${singer.id}`;
+      swatch.addEventListener("change", () => { void action("update_vocalist", { id: singer.id, color: swatch.value }); });
+      const name = el("input", "singer-name");
+      name.value = singer.name;
+      name.maxLength = 80;
+      name.setAttribute("aria-label", `Rename ${singer.name}`);
+      name.dataset.focusKey = `singer-${singer.id}`;
+      name.addEventListener("change", () => {
+        const value = name.value.trim();
+        if (!value) { name.value = singer.name; notify("A vocalist needs a name.", true); }
+        else if (value !== singer.name) void action("update_vocalist", { id: singer.id, name: value });
+      });
+      name.addEventListener("keydown", (event) => { if (event.key === "Enter") name.blur(); });
+      const remove = el("button", "singer-remove", "×");
+      remove.type = "button";
+      remove.setAttribute("aria-label", `Remove ${singer.name}`);
+      remove.addEventListener("click", () => {
+        if (window.confirm(`Remove ${singer.name} and their line assignments?`)) void action("remove_vocalist", { id: singer.id });
+      });
+      top.append(swatch, name, remove);
+      const count = allLines().filter((line) => line.vocalist_ids.includes(singer.id)).length;
+      card.append(top, el("div", "singer-lines", `${count} ${count === 1 ? "line" : "lines"} assigned`));
+      const alignLabel = el("label", "singer-alignment", "Lyric alignment");
+      const align = el("select");
+      align.dataset.singerAlignment = singer.id;
+      align.dataset.focusKey = `alignment-${singer.id}`;
+      align.setAttribute("aria-label", `Lyric alignment for ${singer.name}`);
+      ["left", "center", "right"].forEach((value) => align.append(new Option(value[0].toUpperCase() + value.slice(1), value)));
+      align.value = singerAlignment(singer);
+      align.addEventListener("change", () => { void action("update_vocalist", { id: singer.id, alignment: align.value }); });
+      alignLabel.append(align);
+      card.append(alignLabel);
+      $("singers").append(card);
+    });
+    if (!state.vocalists.length) $("singers").append(el("p", "muted", "Add your first voice below."));
+  }
+  function renderSections() {
+    $("sections").replaceChildren();
+    let number = 0;
+    state.sections.forEach((section) => {
+      const visibleLines = section.lines.filter((line) => !line.hidden);
+      if (mode === "performance" && !visibleLines.length) return;
+      const group = el("section", "lyric-section");
+      group.classList.toggle("no-visible-lines", !visibleLines.length);
+      group.dataset.sectionId = section.id;
+      group.setAttribute("aria-label", section.label);
+      const assignments = visibleLines.map(assignedVoices);
+      const signature = (voices) => JSON.stringify(voices.map((singer) => singer.id));
+      const uniform = assignments.length > 0 && assignments[0].length > 0
+        && assignments.every((voices) => signature(voices) === signature(assignments[0]));
+      if (uniform) {
+        tintAssignment(group, assignments[0]);
+      }
+      const heading = el("div", "section-heading");
+      let label;
+      if (mode === "performance") label = el("h2", "section-label", section.label);
+      else {
+        label = el("input", "section-label");
+        label.value = section.label;
+        label.maxLength = 120;
+        label.setAttribute("aria-label", `Section name: ${section.label}`);
+        label.dataset.focusKey = `section-${section.id}`;
+        label.addEventListener("change", () => {
+          if (!label.value.trim()) label.value = section.label;
+          else if (label.value.trim() !== section.label) void action("rename_section", { id: section.id, label: label.value.trim() });
+        });
+        label.addEventListener("keydown", (event) => { if (event.key === "Enter") label.blur(); });
+      }
+      const select = el("button", "text-button section-select", "Select section");
+      select.type = "button";
+      select.dataset.sectionId = section.id;
+      select.dataset.focusKey = `select-section-${section.id}`;
+      select.setAttribute("aria-label", `Select all lines in ${section.label}`);
+      select.addEventListener("click", () => {
+        const every = section.lines.length > 0 && section.lines.every((line) => selected.has(line.id));
+        section.lines.forEach((line) => every ? selected.delete(line.id) : selected.add(line.id));
+        anchor = section.lines[0]?.id || null;
+        assignmentDraft = null;
+        renderSelection();
+      });
+      select.classList.add("assignment-only");
+      heading.append(label);
+      if (uniform) {
+        const badge = el("span", "section-voices");
+        assignments[0].forEach((singer) => badge.append(voiceTag(singer)));
+        heading.append(badge);
+      }
+      heading.append(select);
+      group.append(heading);
+      section.lines.forEach((line) => {
+        if (mode === "performance" && line.hidden) return;
+        number += 1;
+        const entry = el("div", `lyric-entry${line.hidden ? " is-hidden" : ""}`);
+        entry.dataset.entryId = line.id;
+        const row = el(mode === "performance" ? "div" : "button", "lyric-line");
+        const ownVoices = !uniform || line.hidden;
+        if (ownVoices) {
+          row.style.setProperty("--assignment-fill", "transparent");
+          tintAssignment(row, assignedVoices(line));
+        }
+        if (mode !== "performance") row.type = "button";
+        row.dataset.lineId = line.id;
+        row.dataset.focusKey = `line-${line.id}`;
+        if (mode !== "performance") {
+          row.setAttribute("aria-pressed", String(selected.has(line.id)));
+          row.setAttribute("aria-keyshortcuts", ["Shift+ArrowDown", "Shift+ArrowUp"].join(" "));
+        }
+        const lineNumber = el("span", "line-number", String(number).padStart(2, "0"));
+        lineNumber.setAttribute("aria-hidden", "true");
+        const voices = el("span", "line-voices");
+        if (ownVoices) line.vocalist_ids.forEach((id) => {
+          const singer = state.vocalists.find((v) => v.id === id);
+          if (!singer) return;
+          voices.append(voiceTag(singer));
+        });
+        if (ownVoices && !voices.childNodes.length) voices.append(el("span", "unassigned-mark", "—"));
+        const names = line.vocalist_ids.map((id) => state.vocalists.find((v) => v.id === id)?.name).filter(Boolean);
+        row.setAttribute("aria-label", `Line ${number}: ${line.text}. ${line.hidden ? "Hidden. " : ""}${names.length ? `Voices: ${names.join(", ")}` : "Unassigned"}`);
+        if (mode !== "performance") {
+          const mark = el("span", "selection-mark");
+          mark.setAttribute("aria-hidden", "true");
+          row.append(mark);
+        }
+        const text = el("span", "line-text", line.text || " ");
+        text.style.textAlign = lineAlignment(line);
+        row.append(lineNumber, text);
+        if (line.hidden) row.append(el("span", "hidden-label", "Hidden"));
+        if (ownVoices) row.append(voices);
+        if (mode !== "performance") row.addEventListener("click", (event) => selectLine(line.id, event.shiftKey));
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const rows = [...document.querySelectorAll(".lyric-line")];
+            const next = rows[rows.indexOf(row) + (event.key === "ArrowDown" ? 1 : -1)];
+            if (next) {
+              if (event.shiftKey) { if (!anchor) anchor = line.id; selectLine(next.dataset.lineId, true); }
+              next.focus();
+            }
+          }
+        });
+        entry.append(row);
+        if (mode !== "performance") {
+          const tools = el("div", "line-tools assignment-only");
+          const edit = el("button", "quiet", "Edit");
+          edit.type = "button";
+          edit.dataset.focusKey = `edit-line-${line.id}`;
+          edit.dataset.lineEdit = line.id;
+          edit.setAttribute("aria-label", `Edit line ${number}`);
+          edit.addEventListener("click", () => openLineEdit(line.id, edit));
+          const split = el("button", "quiet", "Split");
+          split.type = "button";
+          split.dataset.focusKey = `split-line-${line.id}`;
+          split.dataset.lineSplit = line.id;
+          split.setAttribute("aria-label", `Split line ${number}`);
+          split.addEventListener("click", () => openLineSplit(line.id, split));
+          const visibility = el("button", "quiet", line.hidden ? "Show" : "Hide");
+          visibility.type = "button";
+          visibility.dataset.focusKey = `visibility-${line.id}`;
+          visibility.dataset.lineVisibility = line.id;
+          visibility.setAttribute("aria-label", `${line.hidden ? "Show" : "Hide"} line ${number}`);
+          visibility.addEventListener("click", () => { void action("set_line_hidden", { line_ids: [line.id], hidden: !line.hidden }); });
+          tools.append(edit, split, visibility);
+          entry.append(tools);
+        }
+        group.append(entry);
+      });
+      $("sections").append(group);
+    });
+    if (!state.sections.length) $("sections").append(el("p", "empty-state", "Your next arrangement starts here. Import lyrics to create a sheet, then invite every voice in."));
+  }
+  function selectLine(id, range) {
+    assignmentDraft = null;
+    if (range && anchor) {
+      const ids = allLines().map((line) => line.id);
+      const from = ids.indexOf(anchor), to = ids.indexOf(id);
+      if (from >= 0 && to >= 0) ids.slice(Math.min(from, to), Math.max(from, to) + 1).forEach((item) => selected.add(item));
+    } else {
+      selected.has(id) ? selected.delete(id) : selected.add(id);
+      anchor = id;
+    }
+    renderSelection();
+  }
+  function renderSelection() {
+    document.querySelectorAll("button.lyric-line").forEach((row) => row.setAttribute("aria-pressed", String(selected.has(row.dataset.lineId))));
+    document.querySelectorAll(".section-select").forEach((button) => {
+      const section = state.sections.find((item) => item.id === button.dataset.sectionId);
+      const every = section.lines.length > 0 && section.lines.every((line) => selected.has(line.id));
+      button.textContent = every ? "Deselect section" : "Select section";
+      button.setAttribute("aria-pressed", String(every));
+    });
+    $("selected-count").textContent = selected.size ? `${selected.size} ${selected.size === 1 ? "line" : "lines"} selected` : "No lines selected";
+    $("tray-count").textContent = selected.size ? `${selected.size} selected` : "No selection";
+    $("selection-hint").textContent = selected.size ? `${selected.size} selected · Assign & edit →` : "Select lines to assign or edit.";
+    $("chat-context").textContent = selected.size ? `${selected.size} selected ${selected.size === 1 ? "line" : "lines"}` : "Whole song context";
+    $("assignment-choices").replaceChildren();
+    const lines = allLines().filter((line) => selected.has(line.id));
+    state.vocalists.forEach((singer) => {
+      const label = el("label", "assignment-choice");
+      const check = el("input");
+      check.type = "checkbox";
+      check.value = singer.id;
+      check.name = "assigned-vocalist";
+      check.dataset.focusKey = `assign-${singer.id}`;
+      const count = lines.filter((line) => line.vocalist_ids.includes(singer.id)).length;
+      check.checked = assignmentDraft ? assignmentDraft.has(singer.id) : lines.length > 0 && count === lines.length;
+      check.indeterminate = !assignmentDraft && count > 0 && count < lines.length;
+      const dot = el("span", "voice-dot");
+      dot.style.setProperty("--voice-color", color(singer.color));
+      dot.setAttribute("aria-hidden", "true");
+      const status = el("span", "choice-state", check.indeterminate ? "Some" : "");
+      check.addEventListener("change", () => {
+        status.textContent = "";
+        assignmentDraft = new Set([...document.querySelectorAll('[name="assigned-vocalist"]:checked')].map((node) => node.value));
+      });
+      label.append(check, dot, el("span", "choice-name", singer.name), status);
+      $("assignment-choices").append(label);
+    });
+    if (!state.vocalists.length) $("assignment-choices").append(el("p", "muted", "Add a vocalist to start assigning voices."));
+    updateControls();
+    if (state) window.dispatchEvent(new CustomEvent("vocal-split-context"));
+  }
+  function updateControls() {
+    const locked = !state || busy || chatPending;
+    ["undo", "song-title", "song-artist", "new-song", "export-json", "import-json", "open-import"].forEach((id) => { $(id).disabled = locked || (id === "undo" && !state?.can_undo); });
+    $("add-singer").querySelectorAll("input,button").forEach((node) => { node.disabled = locked; });
+    $("singers").querySelectorAll("input,button,select").forEach((node) => { node.disabled = locked; });
+    $("shared-alignment").disabled = locked;
+    document.querySelectorAll(".section-label").forEach((node) => { node.disabled = locked; });
+    $("assignment-options").disabled = locked || !selected.size;
+    ["all-singers", "no-singers", "apply-assignment", "clear-assignment"].forEach((id) => { $(id).disabled = locked || !selected.size || (id !== "clear-assignment" && !state?.vocalists.length); });
+    $("clear-selection").disabled = !selected.size;
+    $("confirm-import").disabled = locked || previewPending || previewUnresolved;
+    $("use-import-draft").hidden = !previewUnresolved || !$("import-text").value.trim();
+    $("send-chat").disabled = locked || !agentReady || liveActive;
+    $("chat-message").disabled = chatPending || liveActive;
+    $("microphone").disabled = liveActive || !recognition || (!listening && (locked || !agentReady));
+    $("speak-replies").disabled = liveActive || !window.speechSynthesis;
+    ["save-song", "duplicate-song", "delete-song", "auto-collapse", "mode-performance", "mode-assignment", "font-size", "scroll-speed"].forEach((id) => { $(id).disabled = locked; });
+    $("merge-lines").disabled = locked || selected.size < 2;
+    $("edit-line").disabled = locked || selected.size !== 1;
+    $("split-line").disabled = locked || selected.size !== 1;
+    $("save-line").disabled = locked;
+    $("confirm-split").disabled = locked || !splitDraft?.offsets.length;
+    $("split-position").disabled = locked || !splitDraft?.offsets.length;
+    $("split-words").querySelectorAll("button").forEach((node) => { node.disabled = locked; });
+    ["hide-selected", "show-selected"].forEach((id) => { $(id).disabled = locked || !selected.size; });
+    document.querySelectorAll(".line-tools button, button.lyric-line, .section-select").forEach((node) => { node.disabled = locked; });
+    document.querySelectorAll("[data-library-action], #create-setlist input, #create-setlist button, #rename-setlist, #delete-setlist").forEach((node) => { node.disabled = locked; });
+    updateLibraryControls();
+    renderNavigation();
+  }
+  function checkChoices(value) {
+    assignmentDraft = new Set(value ? state.vocalists.map((singer) => singer.id) : []);
+    document.querySelectorAll('[name="assigned-vocalist"]').forEach((check) => { check.checked = value; check.indeterminate = false; });
+    document.querySelectorAll(".choice-state").forEach((label) => { label.textContent = ""; });
+  }
+  function voiceTag(singer) {
+    const tag = el("span", "voice-tag");
+    const dot = el("span", "voice-dot");
+    dot.style.setProperty("--voice-color", color(singer.color));
+    dot.setAttribute("aria-hidden", "true");
+    tag.append(dot, document.createTextNode(singer.name));
+    return tag;
+  }
+  function openDialog(id, opener = document.activeElement) {
+    pauseScroll();
+    if ($(id).open) return;
+    dialogOpeners.set(id, opener);
+    $(id).showModal();
+  }
+  function applyMode(value) {
+    const next = value === "assignment" ? "assignment" : "performance";
+    const changed = mode !== next;
+    if (changed) pauseScroll();
+    mode = next;
+    document.body.classList.toggle("performance", mode === "performance");
+    $("mode-performance").setAttribute("aria-pressed", String(mode === "performance"));
+    $("mode-assignment").setAttribute("aria-pressed", String(mode === "assignment"));
+    if (changed && state) render();
+  }
+  function applySettings(value = {}) {
+    settings.font_size = Math.max(20, Math.min(80, Number(value.font_size) || 34));
+    settings.scroll_speed = Math.max(1, Math.min(120, Number(value.scroll_speed) || 24));
+    const previousAlignment = settings.shared_alignment;
+    settings.shared_alignment = alignment(value.shared_alignment, "center");
+    $("shared-alignment").value = settings.shared_alignment;
+    $("font-size").value = settings.font_size;
+    $("font-size-value").value = settings.font_size;
+    $("scroll-speed").value = settings.scroll_speed;
+    $("scroll-speed-value").value = settings.scroll_speed;
+    document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
+    applyMode(value.mode || mode);
+    if (state && previousAlignment !== settings.shared_alignment) preserveFocus(renderSections);
+  }
+  async function saveSettings(changes) {
+    settingsDirty = true;
+    await action("update_settings", changes);
+    settingsDirty = false;
+    await loadLibrary();
+  }
+  function pauseScroll(message = "Paused") {
+    scrolling = false;
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = null;
+    previousFrame = null;
+    $("scroll-toggle").textContent = "Start scroll";
+    $("scroll-toggle").setAttribute("aria-pressed", "false");
+    $("scroll-status").textContent = message;
+    if (wakeLock) { void wakeLock.release().catch(() => {}); wakeLock = null; }
+  }
+  function animateScroll(time) {
+    if (!scrolling || document.hidden || mode !== "performance") { pauseScroll(); return; }
+    if (previousFrame !== null) {
+      const elapsed = time - previousFrame;
+      // A background or stalled frame must not jump the sheet forward.
+      if (elapsed > 0 && elapsed < 250) {
+        scrollPosition += elapsed * settings.scroll_speed / 1000;
+        const end = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+        window.scrollTo({ top: Math.min(scrollPosition, end), behavior: "instant" });
+        if (scrollPosition >= end) { pauseScroll("End of song"); return; }
+      }
+    }
+    previousFrame = time;
+    scrollFrame = requestAnimationFrame(animateScroll);
+  }
+  function startScroll() {
+    if (scrolling || mode !== "performance" || document.hidden || !state || document.querySelector("dialog[open]")) return;
+    if (window.scrollY >= document.documentElement.scrollHeight - innerHeight - 1) {
+      pauseScroll("End of song");
+      return;
+    }
+    scrolling = true;
+    previousFrame = null;
+    scrollPosition = window.scrollY;
+    $("scroll-toggle").textContent = "Pause scroll";
+    $("scroll-toggle").setAttribute("aria-pressed", "true");
+    $("scroll-status").textContent = "Scrolling";
+    scrollFrame = requestAnimationFrame(animateScroll);
+    // Optional: neither a button nor an acknowledged agent request depends on it.
+    if (navigator.wakeLock) void navigator.wakeLock.request("screen").then((lock) => {
+      if (!scrolling) { void lock.release(); return; }
+      wakeLock = lock;
+      lock.addEventListener("release", () => { if (wakeLock === lock) wakeLock = null; });
+    }).catch(() => { /* autoscroll does not depend on wake lock */ });
+  }
+  function scrollTop() {
+    pauseScroll();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+  function performanceState() { return { scrolling, top: Math.max(0, window.scrollY) }; }
+  function commandGuard(command) {
+    if (disposed || document.hidden) return "Bring this browser tab into view, then ask again.";
+    if (!state || command.song_id !== state.song_id) return "The song changed. Ask again for the current song.";
+    if (command.expires_at && Number(command.expires_at) <= Date.now()) return "The scroll request expired. Ask again.";
+    if (!["start", "pause", "top"].includes(command.command)) return "Unsupported scroll command.";
+    if (command.command === "start" && mode !== "performance") return "Switch to Performance mode, then ask to start scrolling.";
+    if (command.command === "start" && document.querySelector("dialog[open]:not(#assistant-dialog)")) return "Close the open setup or editing dialog, then ask to start scrolling.";
+    return "";
+  }
+  function observedFrame() {
+    // A tab becoming hidden must not leave this poll waiting forever for RAF.
+    return new Promise((resolve) => {
+      let frame;
+      const finish = (observed) => { cancelAnimationFrame(frame); clearTimeout(timeout); resolve(observed); };
+      const timeout = setTimeout(() => finish(false), 250);
+      frame = requestAnimationFrame(() => finish(true));
+    });
+  }
+  async function executePerformance(command) {
+    let detail = commandGuard(command);
+    if (!detail) {
+      if (command.command === "start") {
+        // Explicit voice/text scroll requests may dismiss conversation only.
+        // Live continues; never disturb setup/search/edit drafts.
+        if ($("assistant-dialog").open) $("assistant-dialog").close();
+        startScroll();
+      }
+      else if (command.command === "pause") pauseScroll();
+      else scrollTop();
+      const observed = await observedFrame();
+      detail = commandGuard(command) || (!observed ? "The browser did not render the scroll operation in time. Check the sheet before asking again." : "");
+      if (!observed && command.command === "start") pauseScroll();
+      if (!detail && command.command === "start" && !scrolling) detail = "Scrolling did not start or was interrupted. Return above the end of the song, then ask again.";
+      if (!detail && command.command === "top" && (scrolling || window.scrollY > 1)) detail = "The sheet did not stay at the top. Ask again when ready.";
+      if (!detail && command.command === "pause" && scrolling) detail = "Scrolling was restarted before pause could be confirmed.";
+    }
+    return { client_id: browserId, id: command.id, ok: !detail,
+      detail: detail || ({ start: "Scrolling started.", pause: "Scrolling paused.", top: "Returned to the top; scrolling paused." })[command.command],
+      state: performanceState() };
+  }
+  async function pollPerformance() {
+    // Independent of document/chat polling: the agent may be waiting for this ACK.
+    if (disposed || performancePolling || !performanceSupported || !state) return;
+    performancePolling = true;
+    try {
+      const query = new URLSearchParams({ client_id: browserId, song_id: state.song_id, mode, visible: String(!document.hidden) });
+      const data = await api(`/api/performance?${query}`);
+      for (const command of data.commands || []) {
+        if (!command || typeof command.id !== "string") continue;
+        let result = performanceResults.get(command.id);
+        if (!result) {
+          result = await executePerformance(command);
+          if (disposed || document.hidden || command.song_id !== state?.song_id) {
+            result = { ...result, ok: false, detail: "The song or tab visibility changed before acknowledgement.", state: performanceState() };
+          }
+          performanceResults.set(command.id, result);
+          if (performanceResults.size > 256) performanceResults.delete(performanceResults.keys().next().value);
+        }
+        // A duplicate ACK describes the historical operation, not current scroll
+        // position. Keep its bytes stable for the broker's idempotence check.
+        await api("/api/performance/ack", { method: "POST", body: JSON.stringify(result) });
+      }
+      performanceError = "";
+    } catch (error) {
+      if (error.status === 404) { performanceSupported = false; clearInterval(performanceTimer); }
+      else if (!disposed && performanceError !== error.message) {
+        performanceError = error.message;
+        $("scroll-status").textContent = `Agent scroll connection: ${error.message}`;
+      }
+    } finally { performancePolling = false; }
+  }
+  function currentSetlist() { return library?.setlists.find((item) => item.id === activeSetlist); }
+  function rememberSetlist(id) {
+    activeSetlist = id;
+    try { localStorage.setItem("vocal-split-setlist", id); } catch { /* optional local preference */ }
+    renderLibrary();
+  }
+  async function loadLibrary() {
+    const sequence = ++librarySequence;
+    try {
+      const data = await api("/api/library");
+      if (sequence !== librarySequence || disposed) return;
+      if (!Array.isArray(data.songs) || !Array.isArray(data.setlists)) throw new Error("Invalid library response.");
+      if (library && data.revision < library.revision) return;
+      library = data;
+      if (activeSetlist && !currentSetlist()) activeSetlist = "";
+      if (!settingsDirty) applySettings(data.settings);
+      preserveFocus(renderLibrary);
+      $("library-status").textContent = "Lyric edits save automatically.";
+    } catch (error) {
+      $("library-status").textContent = `Library unavailable: ${error.message} The current sheet is still available.`;
+    }
+  }
+  function libraryButton(text, callback, label = text) {
+    const button = el("button", "quiet", text);
+    button.type = "button";
+    button.dataset.libraryAction = "true";
+    button.setAttribute("aria-label", label);
+    button.addEventListener("click", callback);
+    return button;
+  }
+  function renderNavigation() {
+    const list = currentSetlist();
+    const index = list?.song_ids.indexOf(state?.song_id) ?? -1;
+    $("previous-song").disabled = !state || busy || chatPending || index <= 0;
+    $("next-song").disabled = !state || busy || chatPending || index < 0 || index >= (list?.song_ids.length ?? 0) - 1;
+    $("set-position").textContent = list ? `${list.name} · ${index < 0 ? "—" : index + 1}/${list.song_ids.length}` : "All songs";
+    $("set-position").title = $("set-position").textContent;
+  }
+  function renderLibrary() {
+    if (!library) return;
+    $("current-song-label").textContent = `Current: ${state?.title || "Untitled song"} · ${library.songs.length} saved songs`;
+    const filter = $("setlist-filter");
+    filter.replaceChildren(new Option("All songs", ""));
+    library.setlists.forEach((list) => filter.append(new Option(list.name, list.id)));
+    filter.value = activeSetlist;
+    const list = currentSetlist();
+    const query = $("library-filter").value.trim().toLowerCase();
+    const ordered = list ? list.song_ids.map((id) => library.songs.find((song) => song.id === id)).filter(Boolean) : library.songs;
+    const songs = ordered.filter((song) => `${song.title} ${song.artist}`.toLowerCase().includes(query));
+    $("song-library").replaceChildren();
+    songs.forEach((song) => {
+      const row = el("div", `library-song${song.id === state?.song_id ? " is-current" : ""}`);
+      const text = el("div");
+      text.append(el("strong", "", song.title || "Untitled song"), el("small", "", song.artist || "No artist"));
+      const open = libraryButton(song.id === state?.song_id ? "Current" : "Open", () => { void action("open_song", { id: song.id }); }, `Open ${song.title}`);
+      open.dataset.focusKey = `open-song-${song.id}`;
+      row.append(text, open);
+      $("song-library").append(row);
+    });
+    if (!songs.length) $("song-library").append(el("p", "fine-print", "No songs in this view."));
+    // A selected setlist shows its order; an unfiltered add menu still offers
+    // every library song without switching the active setlist.
+    $("setlist-editor").hidden = !list;
+    $("setlist-songs").replaceChildren();
+    if (list) {
+      $("setlist-rename").value = setlistRenameDrafts.get(list.id) ?? list.name;
+      list.song_ids.forEach((id, index) => {
+        const song = library.songs.find((item) => item.id === id);
+        const row = el("div", "setlist-song");
+        const up = libraryButton("↑", () => moveSetlistSong(index, -1), `Move ${song?.title || "song"} up`);
+        const down = libraryButton("↓", () => moveSetlistSong(index, 1), `Move ${song?.title || "song"} down`);
+        up.disabled = index === 0; down.disabled = index === list.song_ids.length - 1;
+        up.dataset.edgeDisabled = String(index === 0);
+        down.dataset.edgeDisabled = String(index === list.song_ids.length - 1);
+        row.append(el("span", "", `${index + 1}. ${song?.title || "Missing song"}`), up, down,
+          libraryButton("×", () => { void action("update_setlist", { id: list.id, song_ids: list.song_ids.filter((item) => item !== id) }); }, `Remove ${song?.title || "song"} from setlist`));
+        $("setlist-songs").append(row);
+      });
+      const addLabel = el("label", "", "Add a song to this setlist");
+      const add = el("select"); add.id = "setlist-add-song"; add.setAttribute("aria-label", "Add a song to this setlist"); add.dataset.libraryAction = "true";
+      add.append(new Option("Choose a song…", ""));
+      library.songs.filter((song) => !list.song_ids.includes(song.id)).forEach((song) => add.append(new Option(song.title || "Untitled song", song.id)));
+      add.addEventListener("change", () => { if (add.value) void action("update_setlist", { id: list.id, song_ids: [...list.song_ids, add.value] }); });
+      addLabel.append(add); $("setlist-songs").append(addLabel);
+    }
+    renderNavigation();
+    updateLibraryControls();
+  }
+  function updateLibraryControls() {
+    document.querySelectorAll("[data-library-action]").forEach((node) => { node.disabled = !state || busy || chatPending || node.dataset.edgeDisabled === "true"; });
+  }
+  function moveSetlistSong(index, delta) {
+    const list = currentSetlist();
+    if (!list || index + delta < 0 || index + delta >= list.song_ids.length) return;
+    const ids = [...list.song_ids];
+    [ids[index], ids[index + delta]] = [ids[index + delta], ids[index]];
+    void action("update_setlist", { id: list.id, song_ids: ids });
+  }
+  function renderCollapseScope() {
+    const value = $("collapse-scope").value;
+    $("collapse-scope").replaceChildren(new Option("Entire song", ""));
+    state.sections.forEach((section) => $("collapse-scope").append(new Option(section.label, section.id)));
+    if ([...$("collapse-scope").options].some((item) => item.value === value)) $("collapse-scope").value = value;
+  }
+  function mergeSelection() {
+    const sections = state.sections.filter((section) => section.lines.some((line) => selected.has(line.id)));
+    const lines = sections[0]?.lines || [];
+    const indices = lines.flatMap((line, index) => selected.has(line.id) ? [index] : []);
+    const chosen = lines.filter((line) => selected.has(line.id));
+    const signature = (line) => [...line.vocalist_ids].sort().join("\u0000");
+    if (sections.length !== 1 || chosen.length < 2 || indices.at(-1) - indices[0] + 1 !== chosen.length
+      || !chosen.every((line) => signature(line) === signature(chosen[0]) && Boolean(line.hidden) === Boolean(chosen[0].hidden))) {
+      notify("Choose adjacent lines in one section with the same voices and hidden setting. Different singers, visibility or section breaks cannot be merged.", true);
+      return;
+    }
+    void action("merge_lines", { line_ids: chosen.map((line) => line.id) });
+  }
+  function isEditing() {
+    const active = document.activeElement;
+    return $("import-dialog").open || $("edit-dialog").open || (active && active.matches("input:not([type='checkbox']),textarea"))
+      || Boolean(window.getSelection()?.toString());
+  }
+  async function poll() {
+    if (polling || busy || chatPending || listening || disposed || document.hidden) return;
+    polling = true;
+    try {
+      const data = await api("/api/state");
+      if (!disposed && !busy && !chatPending && !isEditing() && (!state || data.revision !== state.revision)) {
+        acceptState(data);
+        saved("All changes saved");
+      }
+      if (connectionInterrupted) { saved("Reconnected"); connectionInterrupted = false; }
+      if (++statusTicks % 5 === 0) { await loadStatus(); await loadLibrary(); }
+    } catch { connectionInterrupted = true; saved("Connection interrupted"); }
+    finally { polling = false; }
+  }
+  async function loadStatus() {
+    try {
+      const status = await api("/api/status");
+      const agent = status.agent || {};
+      agentReady = typeof agent.available === "boolean" ? agent.available : Boolean(agent.configured);
+      $("agent-status").textContent = agent.detail || (agentReady ? "Agent connected to this arrangement." : "Agent unavailable. You can still arrange lyrics manually.");
+    } catch { agentReady = false; $("agent-status").textContent = "Agent status unavailable. Manual editing still works."; }
+    updateControls();
+  }
+  function chatBubble(role, text) {
+    const message = el("div", `chat-message ${role}`);
+    message.append(el("span", "message-label", role === "user" ? "YOU" : "CONSTELLATION"), el("p", "", text));
+    $("chat-log").append(message);
+    $("chat-log").scrollTop = $("chat-log").scrollHeight;
+    return message;
+  }
+  async function sendChat(message) {
+    if (!message.trim() || !state || busy || chatPending || !agentReady || liveActive) return false;
+    const focus = captureFocus();
+    if (listening) { speechFailed = true; recognition.abort(); }
+    chatPending = true;
+    updateControls();
+    chatBubble("user", message.trim());
+    const waiting = chatBubble("assistant", "Working on your arrangement…");
+    saved("Agent working…");
+    try {
+      const result = await api("/api/chat", { method: "POST", body: JSON.stringify({ message: message.trim(), browser_id: browserId, selected_line_ids: [...selected], song_id: state.song_id, expected_revision: state.revision }) });
+      acceptState(result.state);
+      await loadLibrary();
+      waiting.remove();
+      chatBubble("assistant", String(result.reply || "The arrangement is updated."));
+      saved("All changes saved");
+      if (!liveActive && $("speak-replies").checked && result.reply && window.speechSynthesis) {
+        try {
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(String(result.reply)));
+        } catch { $("voice-status").textContent = "The reply is ready, but browser audio could not start. Read the reply above."; }
+      }
+      return true;
+    } catch (error) {
+      waiting.remove();
+      chatBubble("assistant", `I could not confirm that request. ${error.message} Check the sheet before sending it again.`);
+      await conflict(error);
+      return false;
+    } finally { chatPending = false; updateControls(); restoreFocus(focus, true); }
+  }
+  function retainSpeech(text) {
+    const draft = $("chat-message").value.trim();
+    $("chat-message").value = draft ? `${draft}\n${text}` : text;
+    $("voice-status").textContent = "Microphone off. Speech was added to your message draft. Review the song and selection before sending.";
+  }
+  function configureSpeech() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      recognition = new SpeechRecognition();
+      recognition.lang = document.documentElement.lang || "en-US";
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.onstart = () => {
+        listening = true;
+        $("microphone").setAttribute("aria-pressed", "true");
+        $("microphone").textContent = "Stop & send";
+        $("voice-status").textContent = "Listening. Choose Stop & send when finished. Final speech is sent to Constellation.";
+        updateControls();
+      };
+      recognition.onresult = (event) => {
+        let interim = "";
+        for (let index = event.resultIndex; index < event.results.length; index += 1) {
+          if (event.results[index].isFinal) finalSpeech += `${event.results[index][0].transcript} `;
+          else interim += event.results[index][0].transcript;
+        }
+        $("voice-status").textContent = `Heard: ${finalSpeech}${interim}`;
+      };
+      recognition.onerror = (event) => {
+        speechFailed = true;
+        const explanations = { "not-allowed": "Microphone permission was denied. You can type instead.", "audio-capture": "No microphone is available. You can type instead.", "no-speech": "No speech was detected. Choose Talk to try again.", "network": "The browser speech service could not connect. You can type instead.", "aborted": "Microphone stopped." };
+        $("voice-status").textContent = explanations[event.error] || `Speech input stopped (${event.error}). You can type instead.`;
+      };
+      recognition.onend = () => {
+        listening = false;
+        $("microphone").setAttribute("aria-pressed", "false");
+        $("microphone").textContent = "Talk";
+        updateControls();
+        const text = finalSpeech.trim();
+        finalSpeech = "";
+        if (!speechFailed && text && !disposed) {
+          if (!speechContext || state.revision !== speechContext.revision || JSON.stringify([...selected]) !== speechContext.selection) {
+            retainSpeech(text);
+            return;
+          }
+          $("voice-status").textContent = "Microphone off. Sending finalized speech…";
+          void sendChat(text).then((sent) => {
+            if (sent) $("voice-status").textContent = "Microphone off. Choose Talk for another message.";
+            else retainSpeech(text);
+          });
+        } else if (!speechFailed) $("voice-status").textContent = "Microphone off. No finalized speech to send.";
+      };
+    } else $("voice-status").textContent = "Speech input is not supported in this browser. Type a message instead.";
+    if (!window.speechSynthesis) {
+      $("speak-replies").disabled = true;
+      $("stop-speaking").disabled = true;
+    }
+    updateControls();
+  }
+
+  ["setup-dialog", "assistant-dialog", "search-dialog", "import-dialog", "edit-dialog", "split-dialog"].forEach((id) => {
+    const dialog = $(id);
+    dialog.addEventListener("click", (event) => {
+      if (event.target !== dialog) return;
+      const box = dialog.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+    });
+    dialog.addEventListener("close", () => {
+      const original = dialogOpeners.get(id);
+      const opener = original?.isConnected ? original : [...document.querySelectorAll("[data-focus-key]")].find((node) => original?.dataset.focusKey && node.dataset.focusKey === original.dataset.focusKey);
+      const topDialog = [...document.querySelectorAll("dialog[open]")].at(-1);
+      if (opener?.isConnected && (!topDialog || topDialog.contains(opener))
+        && (!opener.closest("dialog") || opener.closest("dialog").open)) opener.focus({ preventScroll: true });
+      if (id === "setup-dialog") $("open-setup").setAttribute("aria-expanded", "false");
+      if (id === "assistant-dialog") $("open-assistant").setAttribute("aria-expanded", "false");
+      if (id === "search-dialog") {
+        document.querySelectorAll("[data-open-search]").forEach((button) => button.setAttribute("aria-expanded", "false"));
+        searchSequence += 1;
+        if ($("search-submit").disabled) $("search-status").textContent = "Search paused. Your query is kept; choose Search to try again.";
+        $("search-submit").disabled = false;
+      }
+    });
+  });
+  document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => $(button.dataset.close).close()));
+  $("open-setup").addEventListener("click", () => { openDialog("setup-dialog"); $("open-setup").setAttribute("aria-expanded", "true"); void loadLibrary(); });
+  $("open-assistant").addEventListener("click", () => { openDialog("assistant-dialog"); $("open-assistant").setAttribute("aria-expanded", "true"); });
+  document.querySelectorAll("[data-open-search]").forEach((button) => button.addEventListener("click", () => {
+    openDialog("search-dialog", button);
+    button.setAttribute("aria-expanded", "true");
+    $("lyrics-search").focus();
+  }));
+  ["performance", "assignment"].forEach((value) => $(`mode-${value}`).addEventListener("click", () => {
+    applyMode(value);
+    void saveSettings({ mode: value });
+  }));
+  $("scroll-toggle").addEventListener("click", () => { if (scrolling) pauseScroll(); else startScroll(); });
+  $("scroll-top").addEventListener("click", scrollTop);
+  $("shared-alignment").addEventListener("change", () => { void saveSettings({ shared_alignment: $("shared-alignment").value }); });
+  ["font-size", "scroll-speed"].forEach((id) => {
+    const key = id.replace("-", "_");
+    $(id).addEventListener("input", () => {
+      settings[key] = Number($(id).value);
+      $(`${id}-value`).value = $(id).value;
+      if (id === "font-size") document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
+    });
+    $(id).addEventListener("change", () => { void saveSettings({ [key]: settings[key] }); });
+  });
+  document.addEventListener("wheel", () => { if (scrolling) pauseScroll(); }, { passive: true });
+  document.addEventListener("touchstart", (event) => { if (scrolling && !event.target.closest(".performance-toolbar")) pauseScroll(); }, { passive: true });
+  document.addEventListener("pointerdown", (event) => {
+    if (scrolling && !event.target.closest(".performance-toolbar")) pauseScroll();
+  }, { passive: true });
+  document.addEventListener("keydown", (event) => {
+    if (scrolling && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)
+      && !event.target.matches("input,textarea,select,button")) pauseScroll();
+  });
+  window.addEventListener("resize", () => { if (scrolling) pauseScroll(); });
+  $("library-filter").addEventListener("input", renderLibrary);
+  $("setlist-filter").addEventListener("change", () => rememberSetlist($("setlist-filter").value));
+  $("save-song").addEventListener("click", () => { void action("save_song"); });
+  $("duplicate-song").addEventListener("click", () => { void action("duplicate_song"); });
+  $("delete-song").addEventListener("click", () => {
+    if (window.confirm(`Delete “${state?.title || "Untitled song"}” from the library and all setlists?`)) void action("delete_song", { id: state.song_id });
+  });
+  $("create-setlist").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const name = $("setlist-name").value.trim();
+    if (name && await action("create_setlist", { name, song_ids: [] })) {
+      $("setlist-name").value = "";
+      const created = library?.setlists.filter((item) => item.name === name).at(-1);
+      if (created) rememberSetlist(created.id);
+    }
+  });
+  $("setlist-rename").addEventListener("input", () => { if (activeSetlist) setlistRenameDrafts.set(activeSetlist, $("setlist-rename").value); });
+  $("rename-setlist").addEventListener("click", async () => {
+    const list = currentSetlist(), name = $("setlist-rename").value.trim();
+    if (list && name && await action("update_setlist", { id: list.id, name })) {
+      setlistRenameDrafts.delete(list.id);
+      renderLibrary();
+    }
+  });
+  $("delete-setlist").addEventListener("click", () => {
+    const list = currentSetlist();
+    if (list && window.confirm(`Delete setlist “${list.name}”? The songs stay in your library.`)) void action("delete_setlist", { id: list.id });
+  });
+  [["previous-song", -1], ["next-song", 1]].forEach(([id, delta]) => $(id).addEventListener("click", () => {
+    const list = currentSetlist(), index = list?.song_ids.indexOf(state?.song_id) ?? -1;
+    if (list && index >= 0 && list.song_ids[index + delta]) void action("open_song", { id: list.song_ids[index + delta] });
+  }));
+  $("max-chars").addEventListener("input", () => { $("max-chars-value").value = $("max-chars").value; });
+  $("merge-lines").addEventListener("click", mergeSelection);
+  $("auto-collapse").addEventListener("click", () => {
+    const args = { max_chars: Number($("max-chars").value) };
+    if ($("collapse-scope").value) args.section_id = $("collapse-scope").value;
+    void action("auto_collapse", args);
+  });
+  function openLineEdit(id, opener) {
+    if (busy || chatPending || !allLines().some((line) => line.id === id)) return;
+    editLineId = id;
+    editDraftGeneration += 1;
+    editContext = { songId: state.song_id, revision: state.revision };
+    $("edit-text").value = allLines().find((line) => line.id === editLineId)?.text || "";
+    $("edit-status").textContent = "Keeps this line’s ID, voice assignments and hidden setting.";
+    openDialog("edit-dialog", opener);
+    // Keep focus in the initiating touch gesture so iPad's keyboard can open.
+    $("edit-text").focus();
+  }
+  $("edit-line").addEventListener("click", (event) => {
+    if (selected.size === 1) openLineEdit([...selected][0], event.currentTarget);
+  });
+  [["hide-selected", true], ["show-selected", false]].forEach(([id, hidden]) => $(id).addEventListener("click", () => {
+    if (selected.size) void action("set_line_hidden", { line_ids: [...selected], hidden });
+  }));
+  $("edit-line-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = $("edit-text").value.trim();
+    const generation = editDraftGeneration;
+    if (!editContext || state.song_id !== editContext.songId || state.revision !== editContext.revision) {
+      $("edit-status").textContent = "The sheet changed while you were editing. Your draft is kept. Copy your text, then cancel and reopen the intended line before saving.";
+      return;
+    }
+    const ok = text && await action("update_line", { id: editLineId, text }, editContext.revision);
+    if (generation !== editDraftGeneration) {
+      $("edit-status").textContent = ok ? "Your submitted text was saved. Your newer draft is kept; cancel and reopen the line before saving it." : "Save was not confirmed. Your newer draft is kept.";
+      return;
+    }
+    if (ok) $("edit-dialog").close();
+    else $("edit-status").textContent = "Save was not confirmed. Your draft is kept. Check the latest sheet before trying again.";
+  });
+  $("edit-text").addEventListener("input", () => { editDraftGeneration += 1; });
+
+  function splitOffsets(text) {
+    const points = Array.from(text);
+    let boundaries;
+    if (typeof Intl.Segmenter === "function") {
+      let offset = 0;
+      boundaries = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map(({ segment }) => {
+        offset += Array.from(segment).length;
+        return offset;
+      });
+    } else {
+      // Older engines cannot fully segment Indic/Hangul or emoji clusters.
+      // Offer only adjacent printable ASCII, where a grapheme break is safe;
+      // never pretend an incomplete Unicode heuristic is full segmentation.
+      boundaries = [];
+      for (let at = 1; at < points.length; at += 1) {
+        if (/^[\u0020-\u007e]{2}$/u.test(points[at - 1] + points[at])) boundaries.push(at);
+      }
+    }
+    return boundaries.filter((at) => points.slice(0, at).join("").trim() && points.slice(at).join("").trim());
+  }
+  function previewSplit(index) {
+    if (!splitDraft?.offsets.length) return;
+    splitDraft.index = Math.max(0, Math.min(splitDraft.offsets.length - 1, index));
+    splitGeneration += 1;
+    const at = splitDraft.offsets[splitDraft.index];
+    const points = Array.from(splitDraft.text);
+    const before = points.slice(0, at).join("").trim();
+    const after = points.slice(at).join("").trim();
+    $("split-position").value = splitDraft.index;
+    $("split-position-value").value = `${at} / ${points.length} characters`;
+    $("split-position").setAttribute("aria-valuetext", `First line: ${before}. Second line: ${after}`);
+    $("split-before").textContent = before;
+    $("split-after").textContent = after;
+    $("split-words").querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String(Number(button.dataset.splitAt) === at)));
+  }
+  function openLineSplit(id, opener) {
+    const line = allLines().find((item) => item.id === id);
+    if (busy || chatPending || !line) return;
+    splitDraft = { id, text: line.text, songId: state.song_id, revision: state.revision, offsets: splitOffsets(line.text), index: 0 };
+    splitGeneration += 1;
+    $("split-source").value = line.text;
+    $("split-words").replaceChildren();
+    // A chip chooses the boundary after this exact word/punctuation, retaining
+    // original whitespace and punctuation in the immutable source.
+    for (const match of line.text.matchAll(/\S+/gu)) {
+      const at = Array.from(line.text.slice(0, match.index + match[0].length)).length;
+      const index = splitDraft.offsets.indexOf(at);
+      if (index < 0) continue;
+      const button = el("button", "quiet", `${match[0]} |`);
+      button.type = "button";
+      button.dataset.splitAt = String(at);
+      button.setAttribute("aria-label", `Split after ${match[0]}`);
+      button.addEventListener("click", () => previewSplit(index));
+      $("split-words").append(button);
+    }
+    $("split-position").max = Math.max(0, splitDraft.offsets.length - 1);
+    $("split-position").value = 0;
+    $("split-before").textContent = "";
+    $("split-after").textContent = "";
+    $("split-position-value").value = "";
+    $("split-status").textContent = splitDraft.offsets.length
+      ? "Preview only. Both lines keep their voices and hidden setting. Nothing changes until you choose Split."
+      : "This line has no safe split point with text on both sides. Cancel and use Edit, or try a newer browser for more character support.";
+    const middle = Array.from(line.text).length / 2;
+    const chipOffsets = [...$("split-words").children].map((button) => Number(button.dataset.splitAt));
+    const candidates = chipOffsets.length ? chipOffsets : splitDraft.offsets;
+    if (candidates.length) {
+      const at = candidates.reduce((best, point) => Math.abs(point - middle) < Math.abs(best - middle) ? point : best);
+      previewSplit(splitDraft.offsets.indexOf(at));
+    }
+    updateControls();
+    openDialog("split-dialog", opener);
+    // Focus the range, not the readonly source, so touch does not need a keyboard.
+    if (!$("split-position").disabled) $("split-position").focus({ preventScroll: true });
+  }
+  $("split-line").addEventListener("click", (event) => {
+    if (selected.size === 1) openLineSplit([...selected][0], event.currentTarget);
+  });
+  $("split-position").addEventListener("input", () => previewSplit(Number($("split-position").value)));
+  function splitAtCaret() {
+    if (!splitDraft?.offsets.length || busy || chatPending) return;
+    // DOM carets count UTF-16 units; the API counts Unicode codepoints.
+    const at = Array.from(splitDraft.text.slice(0, $("split-source").selectionStart)).length;
+    const index = splitDraft.offsets.indexOf(at);
+    if (index >= 0) previewSplit(index);
+    else $("split-status").textContent = "Choose a point between complete characters, with text on both sides. The previous safe preview is kept.";
+  }
+  ["click", "select", "keyup"].forEach((event) => $("split-source").addEventListener(event, splitAtCaret));
+  $("split-line-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!splitDraft?.offsets.length || busy || chatPending) return;
+    if (state.song_id !== splitDraft.songId || state.revision !== splitDraft.revision) {
+      $("split-status").textContent = "The sheet changed while choosing a split. Your source and preview are kept. Cancel and reopen the intended line before splitting.";
+      return;
+    }
+    const draft = splitDraft;
+    const generation = splitGeneration;
+    const ok = await action("split_line", { id: draft.id, at: draft.offsets[draft.index] }, draft.revision);
+    if (draft !== splitDraft || generation !== splitGeneration || !$("split-dialog").open) {
+      if (ok) notify("Your submitted split was saved. Any newer split preview is kept.");
+      return;
+    }
+    if (ok) $("split-dialog").close();
+    else $("split-status").textContent = "Split was not confirmed. Your source and preview are kept. Check the latest sheet before trying again.";
+  });
+
+  $("add-singer").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const name = $("singer-name").value.trim();
+    if (name && await action("add_vocalist", { name })) $("singer-name").value = "";
+  });
+  $("song-title").addEventListener("change", () => { if ($("song-title").value !== state?.title) void action("update_song", { title: $("song-title").value.trim() || "Untitled song" }); });
+  $("song-artist").addEventListener("change", () => { if ($("song-artist").value !== state?.artist) void action("update_song", { artist: $("song-artist").value.trim() }); });
+  ["song-title", "song-artist"].forEach((id) => $(id).addEventListener("keydown", (event) => { if (event.key === "Enter") event.target.blur(); }));
+  $("undo").addEventListener("click", () => { void action("undo"); });
+  $("all-singers").addEventListener("click", () => checkChoices(true));
+  $("no-singers").addEventListener("click", () => checkChoices(false));
+  $("apply-assignment").addEventListener("click", () => {
+    const ids = [...document.querySelectorAll('[name="assigned-vocalist"]:checked')].map((node) => node.value);
+    void action("assign_lines", { line_ids: [...selected], vocalist_ids: ids });
+  });
+  $("clear-assignment").addEventListener("click", () => { void action("assign_lines", { line_ids: [...selected], vocalist_ids: [] }); });
+  $("clear-selection").addEventListener("click", () => { selected.clear(); assignmentDraft = null; anchor = null; renderSelection(); });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !document.querySelector("dialog[open]") && !event.target.matches("input,textarea")) { selected.clear(); assignmentDraft = null; anchor = null; if (state) renderSelection(); }
+  });
+  $("new-song").addEventListener("click", () => { void action("new_song", {}); });
+  $("search-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const query = $("lyrics-search").value.trim();
+    if (!query) return;
+    const sequence = ++searchSequence;
+    $("search-submit").disabled = true;
+    $("search-status").textContent = "Searching song pages…";
+    $("search-results").replaceChildren();
+    try {
+      const data = await api(`/api/lyrics/search?q=${encodeURIComponent(query)}`);
+      if (sequence !== searchSequence || !$("search-dialog").open) return;
+      const results = Array.isArray(data.results) ? data.results : [];
+      results.forEach((result) => {
+        const source = safeSource(result.url);
+        if (!source) return;
+        const row = el("div", "search-result");
+        const buttons = el("div", "button-row");
+        const preview = el("button", "quiet", "Preview lyrics");
+        preview.addEventListener("click", () => {
+          openImport(preview);
+          $("import-url").value = source;
+          $("url-form").requestSubmit();
+        });
+        const link = el("a", "", "Source page ↗");
+        link.href = source; link.target = "_blank"; link.rel = "noopener noreferrer";
+        buttons.append(preview, link);
+        row.append(el("strong", "", result.title || "Song page"), buttons);
+        $("search-results").append(row);
+      });
+      $("search-status").textContent = `${results.length ? `${results.length} results.` : "No song pages found."} ${data.notice || "Preview a result, or use Paste lyrics / exact URL below."}`;
+    } catch (error) { if (sequence === searchSequence && $("search-dialog").open) $("search-status").textContent = `Search unavailable: ${error.message} Use Paste lyrics / exact URL below.`; }
+    finally { if (sequence === searchSequence) $("search-submit").disabled = false; }
+  });
+  $("lyrics-search").addEventListener("input", () => {
+    searchSequence += 1;
+    if ($("search-submit").disabled) $("search-status").textContent = "Query changed. Choose Search for the new song.";
+    $("search-submit").disabled = false;
+  });
+  $("print").addEventListener("click", () => window.print());
+  $("export-json").addEventListener("click", () => {
+    if (!state) return;
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = el("a");
+    link.href = url;
+    link.download = `${(state.title || "vocal-split").replace(/[^a-z0-9_-]+/gi, "-").slice(0, 80)}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  $("import-json").addEventListener("click", () => $("json-file").click());
+  $("json-file").addEventListener("change", async () => {
+    const file = $("json-file").files[0];
+    $("json-file").value = "";
+    if (!file) return;
+    try {
+      if (file.size > 5 * 1024 * 1024) throw new Error("Choose an arrangement JSON file smaller than 5 MB.");
+      const data = JSON.parse(await file.text());
+      if (!validDocument(data)) throw new Error("That file is not a Vocal Split arrangement. No changes were made.");
+      if (window.confirm(`Replace the current song and vocalists with “${data.title}” from this file?`)) await action("restore_document", { document: data });
+    } catch (error) { notify(error.message, true); }
+  });
+  function openImport(opener) {
+    importSession += 1;
+    openDialog("import-dialog", opener);
+  }
+  $("open-import").addEventListener("click", (event) => openImport(event.currentTarget));
+  ["close-import", "cancel-import"].forEach((id) => $(id).addEventListener("click", () => $("import-dialog").close()));
+  $("import-dialog").addEventListener("close", () => {
+    importSession += 1;
+    previewSequence += 1;
+    if (previewPending) $("import-status").textContent = "Preview paused. Your draft is kept; choose Preview to fetch again, or use your kept draft.";
+    previewPending = false;
+    $("preview-url").disabled = false;
+    updateControls();
+  });
+  $("url-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const sequence = ++previewSequence;
+    previewPending = true;
+    previewUnresolved = true;
+    updateControls();
+    $("preview-url").disabled = true;
+    $("import-status").textContent = "Fetching a preview. Your current arrangement is unchanged…";
+    try {
+      const preview = await api("/api/lyrics/import", { method: "POST", body: JSON.stringify({ url: $("import-url").value.trim() }) });
+      if (sequence !== previewSequence || !$("import-dialog").open) return;
+      $("import-title").value = preview.title || "";
+      $("import-artist").value = preview.artist || "";
+      $("import-text").value = preview.text || "";
+      previewSource = preview.source_url || null;
+      previewUnresolved = false;
+      $("import-status").textContent = "Preview ready. Check the lyrics, then import as a new song or replace the current one.";
+    } catch (error) { if (sequence === previewSequence) $("import-status").textContent = `Preview unavailable: ${error.message} Your previous draft below is unchanged. Preview again, paste lyrics, or choose Use kept draft.`; }
+    finally {
+      if (sequence === previewSequence) {
+        previewPending = false;
+        $("preview-url").disabled = false;
+        updateControls();
+      }
+    }
+  });
+  $("import-url").addEventListener("input", () => {
+    previewSequence += 1;
+    previewPending = false;
+    previewUnresolved = true;
+    $("preview-url").disabled = false;
+    $("import-status").textContent = "URL changed. Preview it before importing, or choose Use kept draft for the unchanged text below.";
+    updateControls();
+  });
+  $("use-import-draft").addEventListener("click", () => {
+    previewSequence += 1;
+    previewPending = false;
+    previewUnresolved = false;
+    $("preview-url").disabled = false;
+    $("import-status").textContent = "Kept draft selected. Review the text below before importing.";
+    updateControls();
+  });
+  ["import-title", "import-artist", "import-text"].forEach((id) => $(id).addEventListener("input", () => {
+    importSession += 1;
+    previewSequence += 1;
+    previewPending = false;
+    previewUnresolved = false;
+    $("preview-url").disabled = false;
+    previewSource = null;
+    updateControls();
+  }));
+  $("import-new").addEventListener("change", () => { importSession += 1; });
+  $("import-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!$("import-text").value.trim()) return;
+    if (busy || chatPending || previewPending || previewUnresolved) return;
+    const session = importSession;
+    const importNew = $("import-new").checked;
+    const args = { title: $("import-title").value.trim(), artist: $("import-artist").value.trim(), text: $("import-text").value, source_url: previewSource };
+    if (!$("import-new").checked && state?.sections.length && !window.confirm("Replace the current lyric sheet? Existing line assignments will be removed; your vocalists stay.")) return;
+    if (importNew) {
+      if (!await action("new_song", {})) return;
+      // A second click after an import failure must not create another blank.
+      if (session === importSession) {
+        $("import-new").checked = false;
+        $("import-status").textContent = "New blank song created. Importing your lyrics into it…";
+      }
+    }
+    const ok = await action("import_lyrics", args);
+    // A completed mutation still counts, but must not erase a newer draft.
+    if (session !== importSession || !$("import-dialog").open) {
+      if (ok) notify("Your submitted lyrics were imported. The newer draft is kept.");
+      return;
+    }
+    if (ok) {
+      selected.clear(); anchor = null; renderSelection();
+      ["import-dialog", "search-dialog", "setup-dialog"].forEach((id) => { if ($(id).open) $(id).close(); });
+      $("import-form").reset(); $("url-form").reset(); previewSource = null;
+      previewPending = false; previewUnresolved = false; updateControls();
+      $("import-status").textContent = "Nothing changes until you choose Import lyrics.";
+      requestAnimationFrame(() => { $("lyric-sheet").focus({ preventScroll: true }); });
+    }
+    else $("import-status").textContent = "Import was not confirmed. Your draft is kept. Inspect the sheet before trying again.";
+  });
+  $("chat-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const value = $("chat-message").value;
+    if (value.trim() && !busy && !chatPending && agentReady && !liveActive) { $("chat-message").value = ""; if (!await sendChat(value)) $("chat-message").value = value; }
+  });
+  $("chat-message").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("chat-form").requestSubmit(); } });
+  $("microphone").addEventListener("click", () => {
+    if (!recognition || liveActive) return;
+    if (listening) { recognition.stop(); return; }
+    finalSpeech = "";
+    speechFailed = false;
+    speechContext = { revision: state.revision, selection: JSON.stringify([...selected]) };
+    window.speechSynthesis?.cancel();
+    try { recognition.start(); }
+    catch { $("voice-status").textContent = "Speech input could not start. Check microphone permission or type a message instead."; }
+  });
+  $("speak-replies").addEventListener("change", () => { if (!$("speak-replies").checked) window.speechSynthesis?.cancel(); });
+  $("stop-speaking").addEventListener("click", () => window.speechSynthesis?.cancel());
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pauseScroll();
+    if (document.hidden && recognition) { speechFailed = true; recognition.abort(); }
+    if (!document.hidden) void poll();
+  });
+  window.addEventListener("pagehide", () => {
+    pauseScroll();
+    disposed = true;
+    clearInterval(pollingTimer);
+    clearInterval(performanceTimer);
+    clearTimeout(noticeTimer);
+    if (recognition) { speechFailed = true; recognition.abort(); }
+    window.speechSynthesis?.cancel();
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      disposed = false;
+      pollingTimer = setInterval(() => { void poll(); }, 3000);
+      if (performanceSupported) performanceTimer = setInterval(() => { void pollPerformance(); }, 750);
+      void poll(); void pollPerformance();
+    }
+  });
+
+  window.VocalSplit = {
+    get browserId() { return browserId; },
+    get state() { return state; },
+    getState: () => state,
+    getSelection: () => [...selected],
+    acceptState,
+    chatBubble,
+    setLiveActive: (value) => {
+      liveActive = Boolean(value);
+      $("open-assistant").textContent = liveActive ? "Live active / Chat" : "Chat / Live";
+      if (liveActive && recognition) { speechFailed = true; recognition.abort(); }
+      if (liveActive) window.speechSynthesis?.cancel();
+      updateControls();
+    },
+  };
+
+  async function init() {
+    configureSpeech();
+    await Promise.all([
+      api("/api/state").then((data) => { acceptState(data); saved("All changes saved"); }).catch((error) => {
+        saved("Not connected");
+        $("sections").replaceChildren(el("p", "empty-state", "The local arrangement server is not responding. Keep this tab open; it will reconnect automatically."));
+        notify(error.message, true);
+      }),
+      loadStatus(),
+      loadLibrary(),
+    ]);
+    pollingTimer = setInterval(() => { void poll(); }, 3000);
+    if (!disposed) {
+      performanceTimer = setInterval(() => { void pollPerformance(); }, 750);
+      void pollPerformance();
+    }
+  }
+  void init();
+})();

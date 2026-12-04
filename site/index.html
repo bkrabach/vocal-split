@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Vocal Split is a private, self-hosted vocal arrangement workspace. Explore an original sample and learn how to run it yourself.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Vocal Split — Give every voice its place</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./demo.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header wrap">
+    <a class="brand" href="#main" aria-label="Vocal Split home"><span class="brand-mark" aria-hidden="true">v/s</span> Vocal Split</a>
+    <nav aria-label="Main navigation">
+      <a href="#sample">Try the sample</a>
+      <a href="#setup">Run it yourself</a>
+      <a class="source-link" href="https://github.com/bkrabach/vocal-split">Public source <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="small-rule" aria-hidden="true"></span> A workspace for shared vocals</p>
+        <h1 id="hero-heading">Give every voice<br>its <em>place.</em></h1>
+        <p class="hero-description">Turn a lyric sheet into a clear vocal arrangement. Mark the solo lines, share the chorus, and keep the words in view when it’s time to sing.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#sample">Try an original sample <span aria-hidden="true">↓</span></a>
+          <a class="text-link" href="#setup">Set up your private workspace <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="boundary-note"><strong>This is the public project page.</strong> The sample below is not your rehearsal workspace. The full app runs on your own private server.</p>
+      </div>
+      <div class="hero-score" aria-label="Vocal arrangement illustration">
+        <div class="score-top"><span class="eyebrow">One sheet. Every voice.</span><span aria-hidden="true">01 / 02</span></div>
+        <div class="score-line singer-one"><span>01</span><p>A little room to begin</p><b>Singer 1</b></div>
+        <div class="score-line singer-two"><span>02</span><p>A little light coming in</p><b>Singer 2</b></div>
+        <div class="score-line shared"><span>03</span><p>We find the note together</p><b>Both</b></div>
+        <div class="score-bottom"><span>Solo when it matters.</span><span>Together when it counts.</span></div>
+      </div>
+    </section>
+
+    <section class="feature-band" aria-label="Vocal Split capabilities">
+      <div class="wrap feature-grid">
+        <article><span class="feature-index">01 / ARRANGE</span><h2>Make the handoffs clear.</h2><p>Assign a line or a whole section. Singer colors fill the sheet; shared parts blend into a gradient, with names alongside.</p></article>
+        <article><span class="feature-index">02 / REFINE</span><h2>Shape the sheet to the song.</h2><p>Edit, merge, or split lyric lines. Hide what you don’t need. Keep arrangements in a library and build setlists for rehearsal.</p></article>
+        <article><span class="feature-index">03 / PERFORM</span><h2>Stay with the words.</h2><p>Switch to large, readable performance type and autoscroll in the full app. Less interface between you and the next line.</p></article>
+      </div>
+    </section>
+
+    <section id="sample" class="sample-section wrap" aria-labelledby="sample-heading">
+      <div class="section-intro">
+        <div><p class="eyebrow">A small, hands-on preview</p><h2 id="sample-heading">Two voices. Your arrangement.</h2></div>
+        <p>Choose a voice, then tap a line. Or assign a whole section at once. These short lyrics were written just for this demonstration.</p>
+      </div>
+      <p class="sample-notice"><strong>Original-sample sandbox</strong><span>Nothing is saved. Refresh or reset to start over. No account, microphone, or private lyrics needed.</span></p>
+      <div class="demo" id="demo">
+        <div class="demo-toolbar">
+          <div class="mode-group" role="group" aria-label="Sample view">
+            <button id="arrange-mode" type="button" aria-pressed="true">Arrange</button>
+            <button id="perform-mode" type="button" aria-pressed="false">Performance</button>
+          </div>
+          <button type="button" class="quiet" id="reset-demo">Reset sample <span aria-hidden="true">↺</span></button>
+        </div>
+        <div class="demo-body">
+          <aside class="voice-panel" aria-label="Sample voice controls">
+            <p class="eyebrow">Assign to</p>
+            <div class="voice-choices" role="group" aria-label="Choose a sample voice">
+              <button type="button" class="voice-choice" data-voice="one" aria-pressed="true"><span class="swatch singer-one" aria-hidden="true"></span>Singer 1</button>
+              <button type="button" class="voice-choice" data-voice="two" aria-pressed="false"><span class="swatch singer-two" aria-hidden="true"></span>Singer 2</button>
+              <button type="button" class="voice-choice" data-voice="both" aria-pressed="false"><span class="swatch shared" aria-hidden="true"></span>Both singers</button>
+              <button type="button" class="voice-choice" data-voice="none" aria-pressed="false"><span class="swatch unassigned" aria-hidden="true"></span>Unassigned</button>
+            </div>
+            <p class="control-hint">Tap a lyric line to apply your choice. Names always accompany the colors.</p>
+          </aside>
+          <div class="sample-sheet">
+            <div class="sheet-heading"><div><p class="eyebrow">Original demonstration / 6 lines</p><h3>A little room</h3></div><span class="sample-stamp">SAMPLE<br>ONLY</span></div>
+            <p id="sample-instruction">Singer 1 selected. Tap a line or assign a section.</p>
+            <noscript><p class="noscript-note">JavaScript is off. You can read the sample below; enable JavaScript to try voice assignments and the performance view.</p></noscript>
+            <section class="lyric-section" aria-labelledby="verse-label">
+              <div class="section-heading"><h4 id="verse-label">Verse</h4><button type="button" class="section-assign quiet" data-section="verse">Assign verse</button></div>
+              <div class="lyric-row singer-one" data-section="verse" data-assignment="one"><button type="button" class="lyric-line" aria-label="Line 1: A little room to begin. Assigned to Singer 1."><span class="line-number" aria-hidden="true">01</span><span class="line-text">A little room to begin</span><span class="voice-tag">Singer 1</span></button><p class="performance-line" hidden><span>A little room to begin</span><span class="voice-tag">Singer 1</span></p></div>
+              <div class="lyric-row singer-two" data-section="verse" data-assignment="two"><button type="button" class="lyric-line" aria-label="Line 2: A little light coming in. Assigned to Singer 2."><span class="line-number" aria-hidden="true">02</span><span class="line-text">A little light coming in</span><span class="voice-tag">Singer 2</span></button><p class="performance-line" hidden><span>A little light coming in</span><span class="voice-tag">Singer 2</span></p></div>
+              <div class="lyric-row singer-one" data-section="verse" data-assignment="one"><button type="button" class="lyric-line" aria-label="Line 3: Leave a little space for me. Assigned to Singer 1."><span class="line-number" aria-hidden="true">03</span><span class="line-text">Leave a little space for me</span><span class="voice-tag">Singer 1</span></button><p class="performance-line" hidden><span>Leave a little space for me</span><span class="voice-tag">Singer 1</span></p></div>
+            </section>
+            <section class="lyric-section" aria-labelledby="chorus-label">
+              <div class="section-heading"><h4 id="chorus-label">Chorus</h4><button type="button" class="section-assign quiet" data-section="chorus">Assign chorus</button></div>
+              <div class="lyric-row shared" data-section="chorus" data-assignment="both"><button type="button" class="lyric-line" aria-label="Line 4: We find the note together. Assigned to Both singers."><span class="line-number" aria-hidden="true">04</span><span class="line-text">We find the note together</span><span class="voice-tag">Both singers</span></button><p class="performance-line" hidden><span>We find the note together</span><span class="voice-tag">Both singers</span></p></div>
+              <div class="lyric-row shared" data-section="chorus" data-assignment="both"><button type="button" class="lyric-line" aria-label="Line 5: Let it carry through the room. Assigned to Both singers."><span class="line-number" aria-hidden="true">05</span><span class="line-text">Let it carry through the room</span><span class="voice-tag">Both singers</span></button><p class="performance-line" hidden><span>Let it carry through the room</span><span class="voice-tag">Both singers</span></p></div>
+              <div class="lyric-row shared" data-section="chorus" data-assignment="both"><button type="button" class="lyric-line" aria-label="Line 6: There is room for every voice. Assigned to Both singers."><span class="line-number" aria-hidden="true">06</span><span class="line-text">There is room for every voice</span><span class="voice-tag">Both singers</span></button><p class="performance-line" hidden><span>There is room for every voice</span><span class="voice-tag">Both singers</span></p></div>
+            </section>
+          </div>
+        </div>
+        <div class="demo-footer"><span id="demo-status" role="status" aria-live="polite" aria-atomic="true">Sample ready. Try a different voice.</span><span>Memory only · Resets on refresh</span></div>
+      </div>
+      <p class="below-demo">This preview only demonstrates assignment and reading views. Editing, library, setlists, search, autoscroll, and voice require the full app. There is no live agent connected here.</p>
+    </section>
+
+    <section id="setup" class="setup-section wrap" aria-labelledby="setup-heading">
+      <div class="setup-intro"><p class="eyebrow">Your songs. Your server.</p><h2 id="setup-heading">Start with the sheet.<br>Add an agent when you’re ready.</h2><p>The manual workspace works without an agent. Backend features, lyric search, and optional voice use your own private server and provider setup — not GitHub Pages.</p><a class="button secondary" href="https://github.com/bkrabach/vocal-split">View the public source <span aria-hidden="true">↗</span></a></div>
+      <ol class="setup-steps">
+        <li><h3>Get the project</h3><p>Install Git, Python 3.11 or newer, and <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>. Then clone the public source.</p><pre><code>git clone https://github.com/bkrabach/vocal-split.git
+cd vocal-split</code></pre></li>
+        <li><h3>Install and start locally</h3><pre><code>uv sync --extra test
+uv run python -m vocal_split.server</code></pre><p>Open the local address printed by the server. Start arranging manually; no agent setup is needed for that first sheet. Keep the server private. GitHub Pages hosts only this static page.</p></li>
+        <li><h3>Optional: connect your own agent</h3><p>The full app supports server-side <a href="https://github.com/microsoft/amplifier-constellation-runtime">Constellation</a> and GPT Live 1.1 voice. Follow the project’s setup guidance and the runtime’s requirements. Provider access and model availability depend on your configuration.</p><p>Keep credentials in the server environment. Never put API keys in frontend code or this page. This sample does not install, connect to, or test a provider.</p></li>
+      </ol>
+    </section>
+
+    <section class="privacy-section wrap" aria-labelledby="privacy-heading">
+      <div><p class="eyebrow">A clear boundary</p><h2 id="privacy-heading">Public preview.<br>Private rehearsal.</h2></div>
+      <div class="privacy-copy"><p><strong>Here:</strong> only newly authored sample lyrics. No text uploads, microphone access, analytics, cookies, browser storage, or calls to app or provider APIs. Sample changes live in page memory only.</p><p><strong>In your own app:</strong> your library and review transcripts are stored on your private backend, not on GitHub Pages. Local review capture has no automatic developer upload; developers review only exports you choose to share. Optional search and AI/voice features can send submitted content to your configured services — review those services’ terms.</p><p><strong>Use material you have rights to use.</strong> Keep private songs, rehearsal transcripts, and credentials out of public repositories. Respect lyric sources’ terms and review any export before sharing.</p></div>
+    </section>
+  </main>
+
+  <footer class="site-footer wrap"><a class="brand" href="#main"><span class="brand-mark" aria-hidden="true">v/s</span> Vocal Split</a><p>A little less admin. A little more harmony.</p><a href="https://github.com/bkrabach/vocal-split">Public source <span aria-hidden="true">↗</span></a></footer>
+</body>
+</html>

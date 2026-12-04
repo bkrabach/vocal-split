@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vocal-split"
+version = "0.1.0"
+description = "A local vocal arrangement studio with a Constellation agent"
+requires-python = ">=3.11"
+dependencies = ["agent-client-protocol==1.1.0", "openai==3.63.0", "websockets==17.4", "ddgs==9.10.0", "primp==0.15.0"]
+
+[project.optional-dependencies]
+test = ["playwright==1.65.3", "mcp==1.30.0"]
+
+[project.scripts]
+vocal-split = "vocal_split.server:main"
+vocal-split-setup = "vocal_split.setup_agent:main"
+
+[tool.setuptools.package-data]
+vocal_split = ["static/*"]

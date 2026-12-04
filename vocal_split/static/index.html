@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#242824">
+  <title>Vocal Split — Rehearsal</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+  <script src="/static/live.js" defer></script>
+</head>
+<body class="performance">
+  <a class="skip-link" href="#lyric-sheet">Skip to lyrics</a>
+  <header class="app-header">
+    <a class="brand" href="/" aria-label="Vocal Split home"><span class="brand-mark" aria-hidden="true">v/s</span><span>vocal split</span></a>
+    <div class="mode-switch" role="group" aria-label="Sheet mode"><button id="mode-performance" aria-pressed="true">Performance</button><button id="mode-assignment" aria-pressed="false">Assignment</button></div>
+    <button id="open-setup" class="quiet" aria-haspopup="dialog" aria-controls="setup-dialog" aria-expanded="false">Setup & songs</button>
+    <button id="open-assistant" class="quiet" aria-haspopup="dialog" aria-controls="assistant-dialog" aria-expanded="false">Chat / Live</button>
+  </header>
+  <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+  <nav class="performance-toolbar" aria-label="Rehearsal controls">
+    <div class="transport"><button id="scroll-toggle" class="primary" aria-pressed="false">Start scroll</button><button id="scroll-top" class="quiet">Top</button><span id="scroll-status" role="status">Paused</span></div>
+    <label class="range-control" for="font-size">Type <output id="font-size-value" for="font-size">34</output><input id="font-size" type="range" min="20" max="80" value="34" aria-label="Lyric font size"></label>
+    <label class="range-control" for="scroll-speed">Speed <output id="scroll-speed-value" for="scroll-speed">24</output><input id="scroll-speed" type="range" min="1" max="120" value="24" aria-label="Autoscroll pixels per second"></label>
+    <div class="set-navigation"><button id="previous-song" class="quiet" aria-label="Previous song in setlist" disabled>←</button><span id="set-position">All songs</span><button id="next-song" class="quiet" aria-label="Next song in setlist" disabled>→</button></div>
+  </nav>
+  <div class="editing-layout">
+  <main class="sheet-panel" id="lyric-sheet" tabindex="-1">
+    <div class="sheet-topline"><span id="line-count" class="muted">Connecting…</span><div class="header-status"><span class="status-dot" aria-hidden="true"></span><span id="save-status" role="status">Connecting…</span></div></div>
+    <div class="song-heading">
+      <div class="performance-heading"><h1 id="performance-title">Your rehearsal</h1><p id="performance-artist"></p></div>
+      <div class="assignment-only"><label class="sr-only" for="song-title">Song title</label><input id="song-title" class="song-title" placeholder="Untitled song" maxlength="200" disabled><label class="sr-only" for="song-artist">Artist</label><input id="song-artist" class="song-artist" placeholder="Add an artist" maxlength="200" disabled></div>
+      <a id="source-link" class="source-link" target="_blank" rel="noopener noreferrer" hidden>Original lyrics ↗</a>
+    </div>
+    <div class="sheet-guidance assignment-only"><span id="selection-hint">Tap lines to select; tap again to deselect. Use Select section for a whole section.</span></div>
+    <div id="sections" class="sections" aria-label="Lyrics"><p class="empty-state">Connecting to your lyric sheet…</p></div>
+    <p class="sheet-footer">VOCAL SPLIT · ROOM FOR EVERY VOICE</p>
+  </main>
+  <aside id="assignment-tray" class="assignment-tray assignment-only" aria-labelledby="assignment-heading">
+    <div class="assignment-topline">ASSIGN & EDIT <span id="tray-count">No selection</span></div>
+    <section class="assignment-panel" aria-labelledby="assignment-heading">
+      <div class="panel-title"><h2 id="assignment-heading">Assign voices</h2></div>
+      <div class="selection-summary"><strong id="selected-count">No lines selected</strong><button id="clear-selection" class="text-button" disabled>Deselect</button></div>
+      <fieldset id="assignment-options" aria-describedby="assignment-help" disabled><legend class="sr-only">Vocalists for selected lines</legend><div id="assignment-choices"></div></fieldset>
+      <div class="assignment-quick"><button id="all-singers" class="text-button" disabled>Choose everyone</button><button id="no-singers" class="text-button" disabled>Choose none</button></div>
+      <button id="apply-assignment" class="primary full-width" disabled>Apply to selected lines</button><button id="clear-assignment" class="quiet full-width" disabled>Clear assignments</button>
+      <div class="button-row"><button id="hide-selected" class="quiet" disabled>Hide selected</button><button id="show-selected" class="quiet" disabled>Show selected</button></div>
+      <div class="phrase-tools"><h3>Shape phrases</h3><div class="button-row"><button id="merge-lines" class="quiet" disabled>Merge selected</button><button id="edit-line" class="quiet" disabled>Edit line</button><button id="split-line" class="quiet" disabled>Split line</button><button id="undo" class="quiet" disabled>↶ Undo</button></div>
+        <label for="collapse-scope">Auto-collapse scope<select id="collapse-scope"><option value="">Entire song</option></select></label>
+        <label class="range-control" for="max-chars">Phrase length <output id="max-chars-value" for="max-chars">72</output><input id="max-chars" type="range" min="30" max="200" value="72"></label>
+        <button id="auto-collapse" class="quiet full-width" disabled>Auto-collapse phrases</button>
+      </div>
+      <details class="optional-help"><summary>Help</summary><div id="assignment-help" class="fine-print"><p>Tap lines to select or deselect. Choose voices, then Apply. Your selection stays until you deselect it.</p><p>Hidden lines stay editable here, but are left out of Performance and print.</p><p>Split keeps both halves’ voices and hidden setting. Merge adjacent lines in one section with the same voices. Undo any edit.</p><p>Auto-collapse is deterministic, not AI. It keeps section and voice boundaries.</p></div></details>
+    </section>
+  </aside>
+  </div>
+  <dialog id="setup-dialog" class="drawer" aria-labelledby="setup-heading">
+    <div class="dialog-heading"><div><span class="panel-eyebrow">GET READY, THEN GET SINGING</span><h2 id="setup-heading">Setup & songs</h2></div><button data-close="setup-dialog" class="quiet" aria-label="Close setup">×</button></div>
+    <section class="setup-section"><h3>Find lyrics</h3><button class="quiet full-width" data-open-search aria-haspopup="dialog" aria-controls="search-dialog">Find a song / paste lyrics</button></section>
+    <section class="setup-section"><div class="panel-title"><h3>Song library</h3><button id="new-song" class="quiet">+ New song</button></div><p id="current-song-label" class="fine-print">Loading library…</p><label class="sr-only" for="library-filter">Filter songs</label><input id="library-filter" type="search" placeholder="Filter by title or artist"><label for="setlist-filter">Show setlist<select id="setlist-filter"><option value="">All songs</option></select></label><p class="fine-print">Setlist choice is saved on this device only.</p><div class="button-row"><button id="save-song" class="quiet">Save now</button><button id="duplicate-song" class="quiet">Duplicate current</button><button id="delete-song" class="quiet">Delete current</button></div><div id="song-library" class="song-library" aria-label="Songs"></div><p id="library-status" class="fine-print" role="status"></p></section>
+    <section class="setup-section"><h3>Setlists</h3><form id="create-setlist" class="input-action"><label class="sr-only" for="setlist-name">New setlist name</label><input id="setlist-name" placeholder="New setlist name" maxlength="200" required><button>Create</button></form><div id="setlist-editor" hidden><div class="input-action"><label class="sr-only" for="setlist-rename">Setlist name</label><input id="setlist-rename" maxlength="200"><button id="rename-setlist">Rename</button></div><div id="setlist-songs" aria-label="Ordered setlist songs"></div><button id="delete-setlist" class="quiet">Delete setlist</button></div><p class="fine-print">Choose a setlist above, then add songs from the library. Use the arrows to reorder.</p></section>
+    <section class="setup-section"><div class="panel-title"><h3>Voices</h3><span id="singer-count" class="count">0</span></div><div id="singers" class="singers"><p>Loading voices…</p></div><label for="shared-alignment">Shared-line alignment<select id="shared-alignment"><option value="left">Left</option><option value="center" selected>Center</option><option value="right">Right</option></select></label><form id="add-singer"><label for="singer-name">Add a vocalist</label><div class="input-action"><input id="singer-name" placeholder="Vocalist name" maxlength="80" required autocomplete="off"><button aria-label="Add vocalist">+</button></div></form></section>
+    <section class="setup-section"><h3>Files & privacy</h3><div class="button-row"><button id="export-json" class="quiet">Export JSON</button><button id="import-json" class="quiet">Open JSON</button><button id="print" class="quiet">Print</button></div><input id="json-file" type="file" accept="application/json,.json" hidden><a class="download-link" href="/api/review/export" download>Export session review</a><p class="fine-print">Transcripts and interaction events are saved locally for session review. No raw audio is saved unless you ask. Export only when you want to share that review.</p></section>
+  </dialog>
+  <dialog id="assistant-dialog" class="drawer" aria-labelledby="assistant-heading">
+    <div class="dialog-heading"><h2 id="assistant-heading">Constellation</h2><button data-close="assistant-dialog" class="quiet" aria-label="Close conversation">×</button></div>
+    <section class="assistant-panel"><p id="agent-status" class="fine-print" role="status">Checking agent connection…</p><div id="chat-log" class="chat-log" role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions"><div class="chat-message assistant"><span class="message-label">CONSTELLATION</span><p>Choose a few lines and tell me what you have in mind.</p></div></div><form id="chat-form"><label class="sr-only" for="chat-message">Message Constellation</label><textarea id="chat-message" rows="2" placeholder="Give the chorus to everyone…" maxlength="8000" required></textarea><div class="composer-actions"><button id="microphone" type="button" class="quiet" aria-pressed="false" disabled>Talk</button><span id="chat-context" class="fine-print">Whole song context</span><button id="send-chat" class="primary" aria-label="Send message" disabled>Send</button></div></form><div class="voice-settings"><label><input id="speak-replies" type="checkbox"> Read replies aloud</label><button id="stop-speaking" class="text-button" type="button">Stop audio</button></div><p id="voice-status" class="fine-print" role="status"></p>
+      <div class="live-controls" role="group" aria-label="Live voice controls"><div class="button-row"><button id="start-live" type="button" class="primary" disabled>Start Live</button><button id="mute-live" type="button" class="quiet" aria-pressed="false" disabled>Mute mic</button><button id="end-live" type="button" class="quiet" disabled>End Live</button></div><audio id="live-audio" controls autoplay hidden></audio><p id="live-status" class="fine-print" role="status" aria-live="polite">Checking Live availability…</p></div>
+      <details class="optional-help privacy-help"><summary>Voice & privacy</summary><p class="fine-print">Start Live sends microphone audio to OpenAI. AI-generated voice. Billed by call duration plus backend use. Closing this drawer does not end Live; use End Live. Ending voice does not undo edits already in progress.</p><p class="fine-print">Browser Talk may send audio to its speech provider. Messages and lyrics needed for edits go to the configured Constellation model. Microphone stays off until you choose Talk or Start Live.</p></details>
+    </section>
+  </dialog>
+  <dialog id="search-dialog" aria-labelledby="search-heading">
+    <div class="dialog-heading"><h2 id="search-heading">Find your song</h2><button data-close="search-dialog" class="quiet" aria-label="Close song search">×</button></div>
+    <form id="search-form" class="input-action"><label class="sr-only" for="lyrics-search">Song title or artist</label><input id="lyrics-search" type="search" placeholder="Song title or artist" required autofocus><button id="search-submit" type="submit">Search</button></form><p id="search-status" class="fine-print" role="status">Search, then preview before importing.</p><div id="search-results" class="search-results"></div><button id="open-import" class="quiet full-width">Paste lyrics / exact URL</button>
+  </dialog>
+  <dialog id="import-dialog" aria-labelledby="import-heading">
+    <div class="dialog-heading"><h2 id="import-heading">Bring your song</h2><button id="close-import" class="quiet" aria-label="Close import">×</button></div><p class="muted">Use lyrics you have permission to use. Preview first; nothing changes until Import.</p>
+    <form id="url-form"><label for="import-url">Exact AZLyrics song URL</label><div class="input-action"><input id="import-url" type="url" placeholder="https://www.azlyrics.com/lyrics/…" required><button id="preview-url">Preview</button></div></form><button id="use-import-draft" class="quiet" hidden>Use kept draft</button><div class="dialog-divider">OR PASTE YOUR OWN</div>
+    <form id="import-form"><div class="form-row"><label>Song title<input id="import-title" maxlength="200" required></label><label>Artist<input id="import-artist" maxlength="200"></label></div><label for="import-text">Lyrics <span class="fine-print">Use [Verse], [Chorus], etc.</span></label><textarea id="import-text" rows="10" required></textarea><label class="checkbox-label"><input id="import-new" type="checkbox" checked> Import as a new song (keep the current song)</label><p id="import-status" class="fine-print" role="status">Nothing changes until you choose Import lyrics.</p><div class="dialog-actions"><button id="cancel-import" type="button" class="quiet">Cancel</button><button id="confirm-import" class="primary">Import lyrics</button></div></form>
+  </dialog>
+  <dialog id="edit-dialog" aria-labelledby="edit-heading"><div class="dialog-heading"><h2 id="edit-heading">Edit lyric line</h2><button data-close="edit-dialog" class="quiet" aria-label="Cancel line edit">×</button></div><form id="edit-line-form"><label for="edit-text">Lyric text</label><textarea id="edit-text" rows="4" required autofocus aria-describedby="edit-status"></textarea><p id="edit-status" class="fine-print" role="status">Keeps this line’s ID, voice assignments and hidden setting.</p><div class="dialog-actions"><button type="button" class="quiet" data-close="edit-dialog">Cancel</button><button id="save-line" class="primary">Save line</button></div></form></dialog>
+  <dialog id="split-dialog" aria-labelledby="split-heading">
+    <div class="dialog-heading"><h2 id="split-heading">Split lyric line</h2><button data-close="split-dialog" class="quiet" aria-label="Cancel line split">×</button></div>
+    <form id="split-line-form">
+      <label for="split-source">Original line (read only)</label><textarea id="split-source" rows="3" readonly aria-describedby="split-help"></textarea>
+      <p id="split-help" class="fine-print">Tap a word to split after it, or move the slider for a precise point. You can also place the cursor in the original line. Complete characters stay together.</p>
+      <div id="split-words" class="split-words" role="group" aria-label="Split after a word"></div>
+      <label class="split-range" for="split-position">Split point <output id="split-position-value" for="split-position"></output><input id="split-position" type="range" min="0" max="0" value="0" aria-describedby="split-help"></label>
+      <div class="split-preview" aria-label="Two-line preview"><div><h3>First line</h3><p id="split-before"></p></div><div><h3>Second line</h3><p id="split-after"></p></div></div>
+      <p id="split-status" class="fine-print" role="status" aria-live="polite"></p>
+      <div class="dialog-actions"><button type="button" class="quiet" data-close="split-dialog">Cancel</button><button id="confirm-split" class="primary" disabled>Split into two lines</button></div>
+    </form>
+  </dialog>
+  <noscript><p class="notice">Vocal Split needs JavaScript to display the shared arrangement.</p></noscript>
+</body>
+</html>

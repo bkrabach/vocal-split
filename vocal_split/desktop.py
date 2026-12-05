@@ -121,7 +121,7 @@ class DesktopSession:
                 self.data / "unused-constellation-runtime",
                 self.data / "unused-constellation-home",
                 agent_backend="codex", codex_binary=codex_binary(),
-                codex_home=self.data / "codex")
+                codex_home=self.data / "codex", auth_opener=self.open_auth)
             self.thread = threading.Thread(
                 target=self.server.serve_forever, name="VocalSplitHTTP", daemon=True)
             self.thread.start()
@@ -136,6 +136,13 @@ class DesktopSession:
 
     def open_workspace(self):
         return webbrowser.open(self.workspace_url, new=2)
+
+    @staticmethod
+    def open_auth(url):
+        # Defense in depth at the native boundary. Account/status reads never
+        # call this; only a fresh explicit login can request an official URL.
+        from .codex_agent import safe_auth_url
+        return webbrowser.open(safe_auth_url(url), new=2)
 
     def close(self):
         try:
@@ -163,7 +170,8 @@ def _window(root, session, *, smoke=False):
               wraplength=420).pack(anchor="w", pady=(6, 16))
     ttk.Label(frame, text="Manual arrangement workspace in your default browser.\n"
               "Experimental ChatGPT sign-in is optional. Agent arrangement\n"
-              "editing is disabled in this build for filesystem safety.",
+              "editing is disabled in this build for filesystem safety.\n\n"
+              "Keep this window open while using the workspace or signing in.",
               wraplength=420).pack(anchor="w")
     status = ttk.Label(frame, text="")
     status.pack(anchor="w", pady=8)

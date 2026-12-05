@@ -25,6 +25,7 @@ import queue
 import re
 import subprocess
 import threading
+import time
 from urllib.parse import urlsplit
 
 from .domain import Invalid, text
@@ -33,6 +34,10 @@ from .performance import browser_uuid
 VERSION = "0.174.0"
 RPC_TIMEOUT = 30
 TERM_TIMEOUT = 5
+# Covers cold initialization, serialized account RPCs and cleanup headroom.
+# An OS browser opener is external code, not a hard-deadline RPC; an HTTP
+# timeout still means "unknown", never permission to replay an account change.
+ACCOUNT_REQUEST_TIMEOUT_MS = 130_000
 MAX_LINE = 2_000_000
 SECURITY_BLOCK = ("ChatGPT sign-in is supported, but arrangement chat is disabled: the bundled Codex "
                   "0.174.0 app-server cannot enforce Vocal Split tools only. No model request was submitted.")
@@ -57,7 +62,7 @@ def safe_auth_url(value):
 
 
 class CodexAgent:
-    def __init__(self, binary, home, workspace, execute_tool, *, capture=None):
+    def __init__(self, binary, home, workspace, execute_tool, *, capture=None, auth_opener=None):
         self.binary = Path(binary).resolve()
         self.home = Path(home).resolve()
         self.workspace = Path(workspace).resolve()
@@ -66,6 +71,8 @@ class CodexAgent:
             raise Invalid("Codex needs its own application state directory, not a shared ~/.codex.")
         # Compatibility with Agent/LiveCalls and a future reviewed tool adapter.
         self.execute_tool, self.capture = execute_tool, capture
+        # Only the native launcher injects this capability, never an HTTP body.
+        self._auth_opener = auth_opener
         self.review_session_id = self.request_song_id = self.request_browser_id = None
         self.lock = threading.Lock()
         self._state = threading.RLock()
@@ -81,6 +88,8 @@ class CodexAgent:
         self._login_id = None
         self._login_events = {}
         self._auth_unknown = False
+        self._auth_phase = "idle"
+        self._auth_error = None
         self.verified = False
         self.last_error = None
 
@@ -102,6 +111,8 @@ class CodexAgent:
         with self._state:
             return {"backend": "codex", "available": self.binary.is_file(), "chat_available": False,
                     "auth_available": self.binary.is_file(), "signed_in": self._signed_in,
+                    "auth_phase": self._auth_phase, "auth_error": self._auth_error,
+                    "account_request_timeout_ms": ACCOUNT_REQUEST_TIMEOUT_MS,
                     "verified": False, "detail": ((self.last_error + " ") if self.last_error else "") + SECURITY_BLOCK}
 
     def _snapshot(self):
@@ -134,12 +145,14 @@ class CodexAgent:
         if self.process is not None and self.process.poll() is None and not self._fault:
             return
         self._stop()
-        if not self.binary.is_file():
-            raise Invalid("The bundled Codex 0.174.0 executable is missing. Reinstall the desktop app.")
-        for folder in (self.home, self.workspace):
-            folder.mkdir(parents=True, exist_ok=True)
-            folder.chmod(0o700)
+        with self._state:
+            self._auth_phase, self._auth_error = "runtime_start", None
         try:
+            if not self.binary.is_file():
+                raise Invalid("The bundled Codex 0.174.0 executable is missing. Reinstall the desktop app.")
+            for folder in (self.home, self.workspace):
+                folder.mkdir(parents=True, exist_ok=True)
+                folder.chmod(0o700)
             command = [str(self.binary), "app-server", "--listen", "stdio://"]
             for key, value in self._config().items():
                 command += ["-c", key + "=" + json.dumps(value)]
@@ -151,6 +164,10 @@ class CodexAgent:
             self._reader = threading.Thread(target=self._read, args=(self.process,), daemon=True)
             self._writer.start()
             self._reader.start()
+            with self._state:
+                self._auth_phase = "initialize"
+            # Initialization and its final notification share one RPC budget.
+            deadline = time.monotonic() + RPC_TIMEOUT
             result = self._rpc("initialize", {"clientInfo": {"name": "vocal_split", "title": "Vocal Split", "version": "0.1.0"},
                              "capabilities": {"experimentalApi": True, "explicitGatewayOauth": True}})
             # userAgent's first version is the server version, not the later
@@ -160,12 +177,19 @@ class CodexAgent:
                     or not isinstance(result.get("codexHome"), str)
                     or Path(result["codexHome"]).resolve() != self.home):
                 raise Invalid("The bundled Codex version or private home did not match this app.")
-            self._send({"method": "initialized", "params": {}})
+            self._send({"method": "initialized", "params": {}},
+                       timeout=max(0, deadline - time.monotonic()))
         except Exception:
+            with self._state:
+                self._auth_error = "runtime_start_failed" if self._auth_phase == "runtime_start" else "initialize_failed"
+                self._auth_phase = "failed"
             self._stop()
             raise Invalid("Codex could not start. Check the desktop installation and OS keyring. No request was replayed.") from None
 
-    def _send(self, message):
+    def _send(self, message, *, timeout=None):
+        timeout = RPC_TIMEOUT if timeout is None else timeout
+        if timeout <= 0:
+            raise Invalid("Codex transport budget expired. No request was replayed.")
         data = json.dumps(message, ensure_ascii=True, separators=(",", ":")).encode() + b"\n"
         if len(data) > MAX_LINE:
             raise Invalid("Codex message exceeded the transport limit.")
@@ -174,7 +198,7 @@ class CodexAgent:
         written = Future()
         try:
             self._outgoing.put_nowait((data, written))
-            written.result(timeout=RPC_TIMEOUT)
+            written.result(timeout=timeout)
         except (queue.Full, TimeoutError):
             raise Invalid("Codex transport did not confirm the write. No request was replayed.") from None
 
@@ -197,6 +221,7 @@ class CodexAgent:
             self._fail("Codex transport failed. No request was replayed.")
 
     def _rpc(self, method, params):
+        deadline = time.monotonic() + RPC_TIMEOUT
         with self._state:
             if self._closed:
                 raise Invalid("The Codex backend is shutting down; no request was submitted.")
@@ -206,8 +231,9 @@ class CodexAgent:
             rid, future = self._next_id, Future()
             self._pending[rid] = future
         try:
-            self._send({"id": rid, "method": method, "params": params})
-            return future.result(timeout=RPC_TIMEOUT)
+            self._send({"id": rid, "method": method, "params": params},
+                       timeout=max(0, deadline - time.monotonic()))
+            return future.result(timeout=max(0, deadline - time.monotonic()))
         except TimeoutError:
             raise Invalid("Codex did not confirm the request. Its outcome is unknown; no request was replayed.") from None
         finally:
@@ -219,6 +245,7 @@ class CodexAgent:
             self._fault = detail
             if self._login.get("status") in ("pending", "starting"):
                 self._auth_unknown = True
+                self._auth_phase, self._auth_error = "unknown", "transport_unknown"
                 self._login = {"status": "unknown", "method": self._login.get("method"),
                                "error": "Sign-in connection ended. Use Check sign-in; no login was replayed."}
                 self._login_id = None
@@ -269,6 +296,8 @@ class CodexAgent:
             self._plan = plan if isinstance(plan, str) and plan in PLANS else None
 
     def _read_account(self):
+        with self._state:
+            self._auth_phase = "account_check"
         result = self._rpc("account/read", {"refreshToken": False})
         if "account" not in result or (result["account"] is not None and not isinstance(result["account"], dict)):
             raise Invalid("Codex did not confirm account state.")
@@ -285,10 +314,18 @@ class CodexAgent:
                         self._login_id = None
                     self._auth_unknown = False
                     self.last_error = None
+                    self._auth_phase = {"pending": "awaiting_browser", "failed": "failed",
+                                        "cancelled": "cancelled"}.get(self._login["status"], "complete")
+                    self._auth_error = "login_failed" if self._login["status"] == "failed" else None
                 return self._snapshot()
             except Exception:
+                with self._state:
+                    if self._auth_phase == "account_check":
+                        self._auth_error = "account_check_failed"
+                    self._auth_phase = "unknown" if self._auth_unknown else "failed"
+                    self.last_error = "Unable to check ChatGPT sign-in. Check the desktop installation and OS keyring; no login was started."
                 self._stop()
-                raise Invalid("Unable to check ChatGPT sign-in. Check the desktop installation and OS keyring; no login was started.") from None
+                raise Invalid(self.last_error) from None
 
     def _auth_mutation(self, operation):
         if self._auth_unknown:
@@ -299,6 +336,8 @@ class CodexAgent:
         except Exception:
             with self._state:
                 self._auth_unknown = True
+                self._auth_phase = "unknown"
+                self._auth_error = self._auth_error or "account_change_unknown"
                 self._login = {"status": "unknown", "method": self._login.get("method"),
                                "error": "Account change not confirmed. Use Check sign-in; it was not replayed."}
                 self._login_id = None
@@ -315,6 +354,8 @@ class CodexAgent:
                     if self._login.get("status") == "pending":
                         return self._snapshot()
                     self._login = {"status": "starting", "method": method}
+                    self._auth_phase, self._auth_error = "login_start", None
+                    self.last_error = None
                     self._login_events.clear()
                 kind = "chatgpt" if method == "browser" else "chatgptDeviceCode"
                 result = self._rpc("account/login/start", {"type": kind})
@@ -328,16 +369,43 @@ class CodexAgent:
                         raise Invalid("Codex returned an invalid device code.")
                     login["user_code"] = code
                 with self._state:
+                    if self._closed or self._auth_unknown or self._login.get("status") != "starting":
+                        raise Invalid("Sign-in connection ended before browser handoff. Use Check sign-in; no login was replayed.")
                     self._login_id, self._login = result["loginId"], login
+                    self._auth_phase = "awaiting_browser"
                     event = self._login_events.pop(self._login_id, None)
                     self._login_events.clear()
                     if event is not None:
                         self._login_completed(event)
+                self._open_auth_browser(result["loginId"], login)
                 return self._snapshot()
             return self._auth_mutation(begin)
 
+    def _open_auth_browser(self, login_id, login):
+        # The operation lock serializes login/cancel/logout; a duplicate pending
+        # POST never reaches this method. Notifications and shutdown can still
+        # complete concurrently, so never replace their terminal state.
+        with self._state:
+            if (self._auth_opener is None or self._closed or self._login is not login
+                    or self._login_id != login_id or login.get("status") != "pending"):
+                return
+            login["browser_opened"] = False
+        try:
+            # Never hold _state across OS/browser code. An already dispatched
+            # opener may finish during shutdown; it cannot revive the login.
+            opened = bool(self._auth_opener(login["auth_url"]))
+        except Exception:
+            # A browser failure is not an auth failure. Keep the validated
+            # manual handoff, without logging raw OS exceptions or the URL.
+            opened = False
+        with self._state:
+            if not self._closed and self._login is login and self._login_id == login_id:
+                login["browser_opened"] = opened
+
     def _login_completed(self, success):
         self._login = {"status": "completed" if success else "failed", "method": self._login.get("method")}
+        self._auth_phase = "complete" if success else "failed"
+        self._auth_error = None if success else "login_failed"
         if not success:
             self._login["error"] = "ChatGPT sign-in did not complete. Check sign-in, then try again if needed."
         self._login_id = None
@@ -352,6 +420,8 @@ class CodexAgent:
                 self._read_account()
                 with self._state:
                     self._login = {"status": "completed" if self._signed_in else "cancelled", "method": self._login.get("method")}
+                    self._auth_phase = "complete" if self._signed_in else "cancelled"
+                    self._auth_error = None
                     self._login_id = None
                 return self._snapshot()
             return self._auth_mutation(cancel)
@@ -367,6 +437,7 @@ class CodexAgent:
                 self._account_value(None)
                 with self._state:
                     self._login = {"status": "idle", "method": None}
+                    self._auth_phase, self._auth_error = "complete", None
                     self._login_id = None
                 return self._snapshot()
             return self._auth_mutation(sign_out)
@@ -434,8 +505,9 @@ class CodexAgent:
             self._cleanup_pending = False
 
     def close(self):
-        self._closed = True
-        self._fail("The Codex backend is shutting down; no request was replayed.")
+        with self._state:
+            self._closed = True
+            self._fail("The Codex backend is shutting down; no request was replayed.")
         # Wake a pending RPC before joining the serialized owner. This also
         # covers shutdown racing between _operation() and process creation.
         with self.lock:

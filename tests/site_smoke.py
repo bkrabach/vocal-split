@@ -94,6 +94,14 @@ def inspect_width(browser, origin, width, screenshots):
         assert response.status == 200
         assert page.title() == "Vocal Split — Give every voice its place"
         assert page.locator("h1").inner_text() == "Give every voice\nits place."
+        download = page.locator("#download").inner_text()
+        assert "v0.2.1 are Developer ID–signed and Apple-notarized" in download
+        assert "Windows installer is unsigned" in download and "Windows SmartScreen" in download
+        assert "These early builds have no publisher" not in download
+        assert "ChatGPT agent access is not ready" in download
+        assert "Signing in does not enable chat or voice" in download
+        assert page.locator("#download > a").get_attribute("href") == \
+            "https://github.com/bkrabach/vocal-split/releases/latest"
         assert page.locator(".lyric-row").count() == 6
         assert assignments(page) == INITIAL
         assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")

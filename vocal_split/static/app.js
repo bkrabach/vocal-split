@@ -9,6 +9,13 @@
   let busy = false;
   let chatPending = false;
   let agentReady = false;
+  let agentBackend = "constellation";
+  let account = null;
+  let accountBusy = false;
+  let accountPolling = false;
+  let accountTimer = null;
+  let accountGeneration = 0;
+  let accountUncertain = false;
   let liveActive = false;
   let polling = false;
   let disposed = false;
@@ -480,7 +487,7 @@
     $("clear-selection").disabled = !selected.size;
     $("confirm-import").disabled = locked || previewPending || previewUnresolved;
     $("use-import-draft").hidden = !previewUnresolved || !$("import-text").value.trim();
-    $("send-chat").disabled = locked || !agentReady || liveActive;
+    $("send-chat").disabled = locked || !agentReady || liveActive || accountBusy || (agentBackend === "codex" && accountUncertain);
     $("chat-message").disabled = chatPending || liveActive;
     $("microphone").disabled = liveActive || !recognition || (!listening && (locked || !agentReady));
     $("speak-replies").disabled = liveActive || !window.speechSynthesis;
@@ -497,6 +504,7 @@
     document.querySelectorAll("[data-library-action], #create-setlist input, #create-setlist button, #rename-setlist, #delete-setlist, #finish-setlist").forEach((node) => { node.disabled = locked; });
     updateLibraryControls();
     renderNavigation();
+    updateAccountControls();
   }
   function checkChoices(value) {
     assignmentDraft = new Set(value ? state.vocalists.map((singer) => singer.id) : []);
@@ -837,14 +845,107 @@
     try {
       const status = await api("/api/status");
       const agent = status.agent || {};
-      agentReady = typeof agent.available === "boolean" ? agent.available : Boolean(agent.configured);
+      agentBackend = agent.backend || "constellation";
+      agentReady = agentBackend === "codex" ? Boolean(agent.signed_in) && !accountUncertain : typeof agent.available === "boolean" ? agent.available : Boolean(agent.configured);
+      $("chatgpt-account").hidden = agentBackend !== "codex";
+      $("assistant-heading").textContent = agentBackend === "codex" ? "Rehearsal partner · ChatGPT" : "Constellation";
       $("agent-status").textContent = agent.detail || (agentReady ? "Agent connected to this arrangement." : "Agent unavailable. You can still arrange lyrics manually.");
     } catch { agentReady = false; $("agent-status").textContent = "Agent status unavailable. Manual editing still works."; }
     updateControls();
   }
+  function updateAccountControls() {
+    const locked = accountBusy || accountPolling || chatPending || liveActive;
+    const pending = account?.login?.status === "pending";
+    $("chatgpt-login").disabled = locked || accountUncertain || pending || Boolean(account?.signed_in);
+    $("chatgpt-device").disabled = locked || accountUncertain || pending || Boolean(account?.signed_in);
+    $("chatgpt-refresh").disabled = locked || accountPolling;
+    $("chatgpt-cancel").hidden = !pending;
+    $("chatgpt-cancel").disabled = locked || accountUncertain;
+    $("chatgpt-logout").hidden = !account?.signed_in;
+    $("chatgpt-logout").disabled = locked || accountUncertain;
+    $("chatgpt-alternative").hidden = Boolean(account?.signed_in) || pending;
+  }
+  function clearAccountLink() {
+    $("chatgpt-auth-link").hidden = true;
+    $("chatgpt-auth-link").removeAttribute("href");
+    $("chatgpt-code").hidden = true;
+    $("chatgpt-code").textContent = "";
+    $("chatgpt-device-help").hidden = true;
+    $("chatgpt-pending").hidden = true;
+  }
+  function renderAccount(value) {
+    account = value;
+    accountUncertain = false;
+    agentReady = Boolean(value.signed_in);
+    const pending = value.login?.status === "pending";
+    clearAccountLink();
+    if (pending) {
+      try {
+        const url = new URL(value.login.auth_url);
+        if (url.protocol !== "https:" || !["auth.openai.com", "chatgpt.com"].includes(url.hostname)
+          || url.username || url.password || (url.port && url.port !== "443")) throw new Error("Untrusted sign-in URL");
+        $("chatgpt-auth-link").href = url.href;
+        $("chatgpt-auth-link").hidden = false;
+        $("chatgpt-pending").hidden = false;
+        if (value.login.method === "device" && typeof value.login.user_code === "string") {
+          $("chatgpt-code").textContent = value.login.user_code.slice(0, 40);
+          $("chatgpt-code").hidden = false;
+          $("chatgpt-device-help").hidden = false;
+        }
+      } catch {
+        $("account-status").textContent = "The runtime did not return a supported OpenAI sign-in link. Cancel this sign-in before trying again.";
+        updateControls();
+        return;
+      }
+    }
+    const signedIn = value.signed_in ? `Signed in with ChatGPT${value.plan ? ` (${String(value.plan).slice(0, 40)})` : ""}. Ready for your next message.` : "";
+    $("account-status").textContent = signedIn || (pending ? "Waiting for you to finish sign-in in your browser…" : value.detail || "Not signed in. Manual arrangement works without an agent.");
+    $("agent-status").textContent = value.detail || signedIn || "Sign in to use the arrangement agent.";
+    updateControls();
+    scheduleAccountPoll();
+  }
+  function scheduleAccountPoll() {
+    clearTimeout(accountTimer);
+    if (disposed || !$("assistant-dialog").open || account?.login?.status !== "pending") return;
+    accountTimer = setTimeout(() => { void loadAccount(); }, 2000);
+  }
+  async function loadAccount() {
+    if (agentBackend !== "codex" || accountBusy || accountPolling || disposed) return;
+    const generation = accountGeneration;
+    accountPolling = true;
+    updateAccountControls();
+    try {
+      const value = await api("/api/agent/account");
+      if (!disposed && generation === accountGeneration) renderAccount(value);
+    } catch {
+      if (!disposed && generation === accountGeneration) {
+        accountUncertain = true;
+        agentReady = false;
+        clearAccountLink();
+        $("account-status").textContent = "Sign-in status could not be confirmed. Nothing was retried. Use Check sign-in to reconcile before starting another login.";
+        clearTimeout(accountTimer);
+      }
+    } finally { accountPolling = false; updateAccountControls(); }
+  }
+  async function accountAction(path, body) {
+    if (accountBusy || accountUncertain || chatPending || liveActive || accountPolling) return;
+    accountBusy = true;
+    accountGeneration += 1;
+    clearTimeout(accountTimer);
+    clearAccountLink();
+    $("account-status").textContent = "Contacting the local sign-in runtime…";
+    updateControls();
+    try {
+      renderAccount(await api(path, { method: "POST", body: JSON.stringify(body) }));
+    } catch (error) {
+      accountUncertain = true;
+      agentReady = false;
+      $("account-status").textContent = `The sign-in action could not be confirmed. ${error.message} Nothing was retried. Use Check sign-in before continuing.`;
+    } finally { accountBusy = false; updateControls(); }
+  }
   function chatBubble(role, text) {
     const message = el("div", `chat-message ${role}`);
-    message.append(el("span", "message-label", role === "user" ? "YOU" : "CONSTELLATION"), el("p", "", text));
+    message.append(el("span", "message-label", role === "user" ? "YOU" : agentBackend === "codex" ? "CHATGPT · CODEX" : "CONSTELLATION"), el("p", "", text));
     $("chat-log").append(message);
     $("chat-log").scrollTop = $("chat-log").scrollHeight;
     return message;
@@ -895,7 +996,7 @@
         listening = true;
         $("microphone").setAttribute("aria-pressed", "true");
         $("microphone").textContent = "Stop & send";
-        $("voice-status").textContent = "Listening. Choose Stop & send when finished. Final speech is sent to Constellation.";
+        $("voice-status").textContent = "Listening. Choose Stop & send when finished. Final speech is sent to your rehearsal partner.";
         updateControls();
       };
       recognition.onresult = (event) => {
@@ -963,7 +1064,17 @@
   });
   document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => $(button.dataset.close).close()));
   $("open-setup").addEventListener("click", () => { openDialog("setup-dialog"); $("open-setup").setAttribute("aria-expanded", "true"); void loadLibrary(); });
-  $("open-assistant").addEventListener("click", () => { openDialog("assistant-dialog"); $("open-assistant").setAttribute("aria-expanded", "true"); });
+  $("open-assistant").addEventListener("click", () => {
+    openDialog("assistant-dialog");
+    $("open-assistant").setAttribute("aria-expanded", "true");
+    void loadStatus().then(() => loadAccount());
+  });
+  $("chatgpt-login").addEventListener("click", () => { void accountAction("/api/agent/login", { method: "browser" }); });
+  $("chatgpt-device").addEventListener("click", () => { void accountAction("/api/agent/login", { method: "device" }); });
+  $("chatgpt-cancel").addEventListener("click", () => { void accountAction("/api/agent/login/cancel", {}); });
+  $("chatgpt-logout").addEventListener("click", () => { void accountAction("/api/agent/logout", {}); });
+  $("chatgpt-refresh").addEventListener("click", () => { void loadAccount(); });
+  $("assistant-dialog").addEventListener("close", () => { clearTimeout(accountTimer); });
   document.querySelectorAll("[data-open-search]").forEach((button) => button.addEventListener("click", () => {
     openDialog("search-dialog", button);
     button.setAttribute("aria-expanded", "true");
@@ -1430,6 +1541,7 @@
     clearInterval(pollingTimer);
     clearInterval(performanceTimer);
     clearTimeout(noticeTimer);
+    clearTimeout(accountTimer);
     if (recognition) { speechFailed = true; recognition.abort(); }
     window.speechSynthesis?.cancel();
   });
@@ -1439,6 +1551,7 @@
       pollingTimer = setInterval(() => { void poll(); }, 3000);
       if (performanceSupported) performanceTimer = setInterval(() => { void pollPerformance(); }, 750);
       void poll(); void pollPerformance();
+      if ($("assistant-dialog").open) void loadAccount();
     }
   });
 

@@ -191,16 +191,39 @@ async def range_value(page, selector, value):
     }""", str(value))
 
 
+async def open_range(page, kind):
+    if kind == "font":
+        await touch_size(page, "#open-setup")
+        await page.locator("#open-setup").tap()
+        await page.locator("#library-tab-settings").tap()
+        await expect(page.locator("#library-panel-settings > #font-settings")).to_be_visible()
+    elif page.viewport_size["width"] < 768:
+        if not await page.locator("#speed-control").is_visible():
+            await page.locator("#stage-more > summary").tap()
+        await touch_size(page, "#speed-control")
+        await page.locator("#speed-control").tap()
+        await expect(page.locator("#speed-dialog")).to_be_visible()
+    else:
+        await expect(page.locator("#speed-inline-host #scroll-speed")).to_be_visible()
+
+
+async def close_range(page, kind):
+    if kind == "font":
+        await page.locator('[data-close="setup-dialog"]').tap()
+    elif await page.locator("#speed-dialog").is_visible():
+        await page.locator('[data-close="speed-dialog"]').tap()
+
+
 async def set_range(page, kind, value):
     selector = "#font-size" if kind == "font" else "#scroll-speed"
-    await page.locator(f"#{kind}-control").tap()
+    await open_range(page, kind)
     if value > (48 if kind == "font" else 60):
         if not await page.locator(f"#{kind}-full-range").is_checked():
             await page.locator(f"#{kind}-full-range").tap()
     state, _ = await ui_action(
         page, "update_settings", lambda: range_value(page, selector, value))
     await expect(page.locator(selector)).to_have_value(str(value))
-    await page.locator(f'[data-close="{kind}-dialog"]').tap()
+    await close_range(page, kind)
     return state
 
 
@@ -396,9 +419,7 @@ async def touch_controls_and_library(page, server):
         ("font", "font-size", 20, 48, 80, 2),
         ("speed", "scroll-speed", 1, 60, 120, 1),
     ):
-        await touch_size(page, f"#{kind}-control")
-        await page.locator(f"#{kind}-control").tap()
-        await expect(page.locator(f"#{kind}-dialog")).to_be_visible()
+        await open_range(page, kind)
         await expect(page.locator(f"#{field}")).to_have_attribute("min", str(low))
         await expect(page.locator(f"#{field}")).to_have_attribute("max", str(common))
         for direction, delta in (("increase", step), ("decrease", -step)):
@@ -415,7 +436,7 @@ async def touch_controls_and_library(page, server):
         await page.locator(f"#{kind}-full-range").tap()
         await expect(page.locator(f"#{kind}-full-range")).to_be_checked()
         await expect(page.locator(f"#{field}")).to_have_value(str(high))
-        await page.locator(f'[data-close="{kind}-dialog"]').tap()
+        await close_range(page, kind)
     await set_range(page, "font", 36)
     await set_range(page, "speed", 27)
 
@@ -427,7 +448,7 @@ async def touch_controls_and_library(page, server):
         await raf_observe(page, 80)
         boxes = []
         for selector in ("#mode-performance", "#mode-assignment", "#scroll-toggle",
-                         "#scroll-top", "#font-control", "#speed-control",
+                         "#scroll-top", "#speed-decrease", "#scroll-speed", "#speed-increase",
                          "#previous-song", "#next-song", "#open-assistant", "#open-setup"):
             await touch_size(page, selector)
             await expect(page.locator(selector)).to_be_in_viewport()
@@ -452,10 +473,10 @@ async def touch_controls_and_library(page, server):
 
     await open_song_ui(page, SECOND)
     await expect(page.locator("#font-readout")).to_have_text("36")
-    await expect(page.locator("#speed-readout")).to_have_text("71")
+    await expect(page.locator("#scroll-speed-value")).to_have_text("71")
     await open_song_ui(page, TITLE)
     await expect(page.locator("#font-readout")).to_have_text("36")
-    await expect(page.locator("#speed-readout")).to_have_text("27")
+    await expect(page.locator("#scroll-speed-value")).to_have_text("27")
     await page.locator("#open-setup").tap()
     for tab in ("settings", "setlists", "songs"):
         await page.locator(f"#library-tab-{tab}").tap()
@@ -476,7 +497,7 @@ async def touch_controls_and_library(page, server):
     await expect(page.locator("#setup-dialog")).not_to_be_visible()
     await ui_action(page, "open_song", lambda: page.locator("#next-song").tap())
     await expect(page.locator("#performance-title")).to_have_text(SECOND)
-    await expect(page.locator("#speed-readout")).to_have_text("71")
+    await expect(page.locator("#scroll-speed-value")).to_have_text("71")
     await reload_ready(page)
     assert Store(server.store.path).read() == await read_state(page)
     with server.store.connect() as db:
@@ -677,12 +698,14 @@ async def manual_seek_and_reflow(page, server):
     # but must not dismiss a manual hold or consume its encountered/run state.
     await set_range(page, "font", 48)
     await expect(page.locator("#break-hold")).to_be_visible()
+    held(await raf_observe(page, 350), "Settings closes with hold paused", pressed="false")
+    await page.locator("#scroll-toggle").tap()
     held(await raf_observe(page, 1350), "Changing font size cannot release a manual hold")
     await upcoming_visible(page, identity)
     await page.locator("#continue-scroll").tap()
     y = await page.evaluate("scrollY")
     await page.wait_for_function("y => scrollY > y+12", arg=y, timeout=2500)
-    return {"detail": "Trusted wheel crosses an unseen marker while still visible without retroactive hold; Top rearms; font reflow preserves manual hold until Continue",
+    return {"detail": "Trusted wheel crosses an unseen marker while still visible without retroactive hold; Top rearms; Settings pauses and font reflow preserves manual hold through explicit Start until Continue",
             "manual_crossing": crossed}
 
 

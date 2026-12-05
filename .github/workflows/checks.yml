@@ -43,4 +43,5 @@ jobs:
           python tests/site_smoke.py
           python tests/chatgpt_ui_smoke.py
           python tests/performance_stage_smoke.py
+          python tests/toolbar_smoke.py
           python tests/stage_http_smoke.py

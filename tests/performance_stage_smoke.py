@@ -57,8 +57,8 @@ async def check(server, first, second):
             await page.set_viewport_size({"width": width, "height": height})
             await page.wait_for_function("() => document.getElementById('stage-more').open === (innerWidth > 700)")
             geometry = await page.evaluate("""() => {
-              const ids = innerWidth>700
-                ? ['mode-performance','mode-assignment','scroll-toggle','scroll-top','font-control','speed-control','previous-song','next-song','open-assistant','open-setup']
+              const ids = innerWidth>=768
+                ? ['mode-performance','mode-assignment','scroll-toggle','scroll-top','speed-decrease','scroll-speed','speed-increase','previous-song','next-song','open-assistant','open-setup']
                 : ['mode-performance','mode-assignment','scroll-toggle','open-setup'];
               return {overflow:document.documentElement.scrollWidth>innerWidth,
                 header:document.querySelector('.app-header').getBoundingClientRect().height,
@@ -77,7 +77,9 @@ async def check(server, first, second):
                 await page.locator("#stage-more summary").tap()
         checks.append("768/1024 iPad chrome stays one row; 390 phone overflow menu; all stage targets >=44px and no horizontal overflow")
         await page.set_viewport_size({"width": 768, "height": 1024})
-        await page.locator("#font-control").tap()
+        await page.locator("#open-setup").tap()
+        await page.locator("#library-tab-settings").tap()
+        await expect(page.locator("#library-panel-settings > #font-settings")).to_be_visible()
         await expect(page.locator("#font-full-range")).to_be_checked()
         await expect(page.locator("#font-size")).to_have_value("70")
         await page.locator("#font-size").fill("34")
@@ -88,8 +90,8 @@ async def check(server, first, second):
         await page.locator("#font-increase").tap()
         await settled()
         assert server.store.library()["settings"]["font_size"] == 36
-        await page.locator('[data-close="font-dialog"]').tap()
-        await page.locator("#speed-control").tap()
+        await page.locator('[data-close="setup-dialog"]').tap()
+        await expect(page.locator("#speed-inline-host #scroll-speed")).to_be_visible()
         await expect(page.locator("#speed-full-range")).to_be_checked()
         await expect(page.locator("#scroll-speed")).to_have_value("90")
         await page.locator("#scroll-speed").fill("24")
@@ -99,10 +101,10 @@ async def check(server, first, second):
         await page.locator("#speed-decrease").tap()
         await settled()
         assert server.store.read()["scroll_speed"] == 23
-        await page.locator('[data-close="speed-dialog"]').tap()
         checks.append("High saved values restored without clamping; common-range sliders and one-handed +/- save global size/per-song speed")
 
         await page.locator("#open-setup").tap()
+        await page.locator("#library-tab-songs").tap()
         await expect(page.locator("#library-panel-songs")).to_be_visible()
         await page.locator("#library-filter").fill("synthetic b")
         await expect(page.locator("#song-library .library-song")).to_have_count(1)
@@ -216,10 +218,17 @@ async def check(server, first, second):
         # layout movement as continued seeking.
         await page.mouse.move(380, 700)
         await page.mouse.wheel(0, 1)
-        await page.locator("#font-control").tap()
+        await page.locator("#open-setup").tap()
+        await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "false")
+        await page.locator("#library-tab-settings").tap()
         await page.locator("#font-increase").tap()
         await settled()
-        await page.locator('[data-close="font-dialog"]').tap()
+        await page.locator('[data-close="setup-dialog"]').tap()
+        await expect(page.locator("#break-hold")).to_be_visible()
+        await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "false")
+        # Settings pauses playback. Explicit Start must resume the retained hold,
+        # not clear it or restart motion past the marker.
+        await page.locator("#scroll-toggle").tap()
         await wait_frames(300)
         resized_y = await page.evaluate("window.scrollY")
         resized_marker = await page.locator(".break-marker").bounding_box()
@@ -231,7 +240,7 @@ async def check(server, first, second):
         assert abs(await page.evaluate("window.scrollY") - resized_y) < 2
         await expect(page.locator("#break-hold")).to_be_visible()
         before = resized_y
-        checks.append("Real Chromium after 25 lines: Font+ anchors scrollY by >24px but keeps the manual hold and visible marker, even after a small recent wheel gesture; no resume without Continue")
+        checks.append("Real Chromium after 25 lines: Settings pauses playback; Font+ anchors scrollY by >24px but keeps the manual hold and visible marker through explicit Start, even after a small recent wheel gesture; no motion without Continue")
         await page.locator("#extend-break").tap()
         await settled()
         assert next(line for line in server.store.read()["sections"][0]["lines"] if "break_seconds" in line)["break_seconds"] == 11

@@ -9,9 +9,23 @@ from playwright.async_api import async_playwright, expect
 from vocal_split.server import AppServer
 
 
+async def open_speed(page):
+    if page.viewport_size['width'] < 768:
+        if not await page.locator('#speed-control').is_visible():
+            await page.locator('#stage-more > summary').tap()
+        await page.locator('#speed-control').tap()
+        await expect(page.locator('#speed-dialog')).to_be_visible()
+    else:
+        await expect(page.locator('#speed-inline-host #scroll-speed')).to_be_visible()
+
+
+async def close_speed(page):
+    if await page.locator('#speed-dialog').is_visible():
+        await page.locator('[data-close="speed-dialog"]').tap()
+
+
 async def set_speed(page, value):
-    await page.locator('#speed-control').tap()
-    await expect(page.locator('#speed-dialog')).to_be_visible()
+    await open_speed(page)
     if value > 60:
         await page.locator('#speed-full-range').check()
     async with page.expect_response(
@@ -25,8 +39,8 @@ async def set_speed(page, value):
         }""", str(value))
     assert (await saved.value).status == 200
     await expect(page.locator('#scroll-speed')).to_be_enabled()
-    await expect(page.locator('#speed-readout')).to_have_text(str(value))
-    await page.locator('[data-close="speed-dialog"]').tap()
+    await expect(page.locator('#scroll-speed-value')).to_have_text(str(value))
+    await close_speed(page)
 
 
 async def open_library_song(page, title):
@@ -60,7 +74,7 @@ async def check(server, first, second):
         await expect(page.locator('#speed-full-range')).to_be_checked()
         await open_library_song(page, 'Original speed A')
         await expect(page.locator('#scroll-speed')).to_have_value('19')
-        checks.append('Speed popover saves A19/B67 independently; common range is 1–60, explicit full range permits 67 and reload preserves it; opening a song closes Library')
+        checks.append('Inline speed saves A19/B67 independently; common range is 1–60, explicit full range permits 67 and reload preserves it; opening a song closes Library')
         # Build a setlist with the actual store, then choose it from the UI.
         doc = server.store.read()
         updated = server.store.act('create_setlist', {'name': 'Original speed set', 'song_ids': [first, second]}, doc['revision'])
@@ -79,7 +93,7 @@ async def check(server, first, second):
         await expect(page.locator('#scroll-speed')).to_have_value('19')
         checks.append('Setlist previous/next uses the selected song speed, not the last global slider value')
         # Start a slider gesture, then switch songs externally before its release.
-        await page.locator('#speed-control').tap()
+        await open_speed(page)
         await page.locator('#speed-full-range').check()
         await page.locator('#scroll-speed').evaluate("node => { node.value = '88'; }")
         await page.locator('#scroll-speed').dispatch_event('input')
@@ -95,7 +109,7 @@ async def check(server, first, second):
         await expect(page.locator('#notice')).to_contain_text('song changed')
         assert server.store.read()['scroll_speed'] == 67
         await expect(page.locator('#scroll-speed')).to_have_value('67')
-        await page.locator('[data-close="speed-dialog"]').tap()
+        await close_speed(page)
         await page.reload()
         await expect(page.locator('#scroll-speed')).to_have_value('67')
         checks.append('A delayed slider release cannot write the old song gesture into a newly opened song')

@@ -135,19 +135,13 @@ def _load_state(root):
         raise BootstrapError("Refusing invalid saved search list.")
     if keychain.exists() or keychain.is_symlink():
         _regular(keychain.lstat())
-    # Check every entry before invoking security or deleting anything.
+    # This fresh, private job directory belongs entirely to this bootstrap.
+    # securityd creates platform-dependent side files; validate file ownership
+    # and type instead of guessing all of their names. Never follow links or
+    # recursively delete directories, and never touch siblings of this directory.
     for entry in keychain.parent.iterdir() if keychain.parent.exists() else ():
-        if entry.name not in {KEYCHAIN, "certificate.p12", "notary.p8"} and not _keychain_sidecar(entry.name):
-            raise BootstrapError("Refusing unknown files in signing directory.")
         _regular(entry.lstat())
     return keychain, original
-
-
-def _keychain_sidecar(name):
-    # securityd's atomic-save files are confined to this fresh private job
-    # directory. SQLite sidecars may also accompany the owned keychain.
-    return name in {KEYCHAIN + suffix for suffix in ("-wal", "-shm", "-journal")} or bool(
-        re.fullmatch(re.escape(KEYCHAIN) + r"\.sb-[0-9a-fA-F]{8}-[A-Za-z0-9]{6}", name))
 
 
 def cleanup(env=None):
@@ -177,9 +171,16 @@ def cleanup(env=None):
             finally:
                 if keychain.parent.exists():
                     for entry in keychain.parent.iterdir():
-                        if entry.name in {"certificate.p12", "notary.p8"} or _keychain_sidecar(entry.name):
+                        if entry.name == KEYCHAIN:
+                            # security owns deletion of the keychain itself;
+                            # retain it with state if delete-keychain failed.
+                            continue
+                        # delete-keychain can concurrently remove its side files.
+                        try:
                             _regular(entry.lstat())
-                            entry.unlink()
+                        except FileNotFoundError:
+                            continue
+                        entry.unlink(missing_ok=True)
         if keychain.parent.exists():
             keychain.parent.rmdir()  # Never recursively remove unknown files.
         (root / STATE).unlink()

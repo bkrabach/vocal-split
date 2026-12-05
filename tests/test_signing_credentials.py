@@ -421,17 +421,16 @@ class BootstrapTests(unittest.TestCase):
         state.write_text(saved)
         credentials.cleanup(self.env)
 
-    def test_unknown_files_not_recursively_removed(self):
+    def test_private_owned_job_files_removed_but_root_siblings_preserved(self):
         credentials.setup(self.env)
-        unknown = self.keychain.parent / "keep-unrelated"
-        unknown.write_text("keep")
-        before = len(self.calls)
-        with self.assertRaisesRegex(credentials.BootstrapError, "unknown files"):
-            credentials.cleanup(self.env)
-        self.assertEqual(unknown.read_text(), "keep")
-        self.assertEqual(len(self.calls), before)
-        unknown.unlink()
+        side_file = self.keychain.parent / "platform-dependent-side-file"
+        side_file.write_text("synthetic")
+        sibling = self.root / "unrelated-sibling"
+        sibling.write_text("keep")
+        directory = self.keychain.parent
         credentials.cleanup(self.env)
+        self.assertFalse(directory.exists())
+        self.assertEqual(sibling.read_text(), "keep")
 
     def test_cleanup_removes_only_owned_keychain_atomic_save_and_sqlite_sidecars(self):
         credentials.setup(self.env)
@@ -446,7 +445,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.calls[-1],
                          ["security", "list-keychains", "-d", "user", "-s", *ORIGINAL])
 
-    def test_sidecar_symlink_or_similar_unowned_name_is_not_removed(self):
+    def test_sidecar_symlink_or_nested_directory_is_not_removed(self):
         credentials.setup(self.env)
         outside = self.temp / "unrelated-keep"
         outside.write_text("keep")
@@ -456,8 +455,12 @@ class BootstrapTests(unittest.TestCase):
             credentials.cleanup(self.env)
         self.assertEqual(outside.read_text(), "keep")
         sidecar.unlink()
-        for suffix in (".sb-not-an-atomic-save", ".sb-ec4c4f11-ZpTmCH-extra", "-wal-unrelated"):
-            self.assertFalse(credentials._keychain_sidecar(credentials.KEYCHAIN + suffix))
+        nested = self.keychain.parent / "unexpected-directory"
+        nested.mkdir()
+        with self.assertRaises(credentials.BootstrapError):
+            credentials.cleanup(self.env)
+        self.assertTrue(nested.is_dir())
+        nested.rmdir()
         credentials.cleanup(self.env)
 
     def test_public_cli_never_prints_raw_exception_identity_commands_or_environment(self):

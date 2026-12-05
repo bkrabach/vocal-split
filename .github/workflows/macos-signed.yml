@@ -1,8 +1,18 @@
 name: Signed and notarized Mac candidates
 on:
   workflow_dispatch:
+    inputs:
+      recovery_run_id:
+        description: 'Existing completed run to verify without building or submitting again (blank = new build)'
+        required: false
+        type: string
+      recovery_source:
+        description: 'Exact original source SHA required with recovery_run_id'
+        required: false
+        type: string
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: vocal-split-macos-signing
   cancel-in-progress: false
@@ -43,10 +53,20 @@ jobs:
           AMPLIFIER_NOTARY_ISSUER_ID: ${{ secrets.AMPLIFIER_NOTARY_ISSUER_ID }}
         run: python packaging/signing_credentials.py setup
       - name: Build, sign, notarize, staple and verify the installed payload
+        if: inputs.recovery_run_id == ''
         env:
           AMPLIFIER_SIGNING_IDENTITY: ${{ secrets.AMPLIFIER_SIGNING_IDENTITY }}
           PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR: '1'
         run: python packaging/build.py --sign-macos --output native-artifacts
+      - name: Recover exact accepted bytes without signing or submitting
+        if: inputs.recovery_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AMPLIFIER_SIGNING_IDENTITY: ${{ secrets.AMPLIFIER_SIGNING_IDENTITY }}
+          RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
+          RECOVERY_SOURCE: ${{ inputs.recovery_source }}
+          RECOVERY_TARGET: ${{ matrix.target }}
+        run: python packaging/recover_signing.py --output native-artifacts
       - name: Restore keychain state and remove temporary signing material
         if: always()
         run: python packaging/signing_credentials.py cleanup

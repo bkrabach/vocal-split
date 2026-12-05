@@ -42,6 +42,8 @@ jobs:
         run: python -m pip install '.[desktop]'
       - name: Source launcher checks (synthetic)
         run: python -m unittest discover -s tests -p test_desktop.py -v
+      - name: Native authentication handoff checks (synthetic; no account)
+        run: python -m unittest discover -s tests -p test_login_flow.py -v
       - name: Verify native target
         shell: bash
         run: |

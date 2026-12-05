@@ -846,7 +846,7 @@
       const status = await api("/api/status");
       const agent = status.agent || {};
       agentBackend = agent.backend || "constellation";
-      agentReady = agentBackend === "codex" ? Boolean(agent.signed_in) && !accountUncertain : typeof agent.available === "boolean" ? agent.available : Boolean(agent.configured);
+      agentReady = agentBackend === "codex" ? agent.chat_available === true && Boolean(agent.signed_in) && !accountUncertain : typeof agent.available === "boolean" ? agent.available : Boolean(agent.configured);
       $("chatgpt-account").hidden = agentBackend !== "codex";
       $("assistant-heading").textContent = agentBackend === "codex" ? "Rehearsal partner · ChatGPT" : "Constellation";
       $("agent-status").textContent = agent.detail || (agentReady ? "Agent connected to this arrangement." : "Agent unavailable. You can still arrange lyrics manually.");
@@ -865,6 +865,19 @@
     $("chatgpt-logout").disabled = locked || accountUncertain;
     $("chatgpt-alternative").hidden = Boolean(account?.signed_in) || pending;
   }
+  function stopSpeechForAccount() {
+    if (recognition && listening) {
+      speechFailed = true;
+      recognition.abort();
+    }
+  }
+  async function accountApi(path, body) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      return await api(path, { signal: controller.signal, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
+    } finally { clearTimeout(timer); }
+  }
   function clearAccountLink() {
     $("chatgpt-auth-link").hidden = true;
     $("chatgpt-auth-link").removeAttribute("href");
@@ -876,7 +889,8 @@
   function renderAccount(value) {
     account = value;
     accountUncertain = false;
-    agentReady = Boolean(value.signed_in);
+    agentReady = value.chat_available === true && Boolean(value.signed_in);
+    if (!agentReady) stopSpeechForAccount();
     const pending = value.login?.status === "pending";
     clearAccountLink();
     if (pending) {
@@ -898,7 +912,7 @@
         return;
       }
     }
-    const signedIn = value.signed_in ? `Signed in with ChatGPT${value.plan ? ` (${String(value.plan).slice(0, 40)})` : ""}. Ready for your next message.` : "";
+    const signedIn = value.signed_in ? `Signed in with ChatGPT${value.plan ? ` (${String(value.plan).slice(0, 40)})` : ""}. ${agentReady ? "Ready for your next message." : "Agent chat is disabled in this build. Manual arranging still works."}` : "";
     $("account-status").textContent = signedIn || (pending ? "Waiting for you to finish sign-in in your browser…" : value.detail || "Not signed in. Manual arrangement works without an agent.");
     $("agent-status").textContent = value.detail || signedIn || "Sign in to use the arrangement agent.";
     updateControls();
@@ -915,20 +929,22 @@
     accountPolling = true;
     updateAccountControls();
     try {
-      const value = await api("/api/agent/account");
+      const value = await accountApi("/api/agent/account");
       if (!disposed && generation === accountGeneration) renderAccount(value);
     } catch {
       if (!disposed && generation === accountGeneration) {
         accountUncertain = true;
         agentReady = false;
+        stopSpeechForAccount();
         clearAccountLink();
         $("account-status").textContent = "Sign-in status could not be confirmed. Nothing was retried. Use Check sign-in to reconcile before starting another login.";
         clearTimeout(accountTimer);
       }
-    } finally { accountPolling = false; updateAccountControls(); }
+    } finally { accountPolling = false; updateControls(); }
   }
   async function accountAction(path, body) {
     if (accountBusy || accountUncertain || chatPending || liveActive || accountPolling) return;
+    stopSpeechForAccount();
     accountBusy = true;
     accountGeneration += 1;
     clearTimeout(accountTimer);
@@ -936,7 +952,7 @@
     $("account-status").textContent = "Contacting the local sign-in runtime…";
     updateControls();
     try {
-      renderAccount(await api(path, { method: "POST", body: JSON.stringify(body) }));
+      renderAccount(await accountApi(path, body));
     } catch (error) {
       accountUncertain = true;
       agentReady = false;

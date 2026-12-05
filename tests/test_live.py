@@ -99,7 +99,11 @@ class LiveTests(unittest.TestCase):
         self.agent.status = lambda: {"backend": "codex", "available": True, "signed_in": False}
         self.assertFalse(self.live.status()["available"], "An installed Codex binary is not a signed-in agent")
         self.agent.status = lambda: {"backend": "codex", "available": True, "signed_in": True}
-        self.assertTrue(self.live.status()["available"], "Signed-in agent plus explicit API key can use Live")
+        self.assertFalse(self.live.status()["available"], "Sign-in is not permission for inference")
+        self.agent.status = lambda: {"backend": "codex", "available": True, "signed_in": True, "chat_available": False}
+        self.assertFalse(self.live.status()["available"], "Fail-closed Codex cannot back a voice session")
+        self.agent.status = lambda: {"backend": "codex", "available": True, "signed_in": True, "chat_available": True}
+        self.assertTrue(self.live.status()["available"], "Explicitly ready agent plus separate API key can use Live")
         with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
             result = self.live.status()
             self.assertFalse(result["available"], "ChatGPT subscription credentials must never enable API voice")

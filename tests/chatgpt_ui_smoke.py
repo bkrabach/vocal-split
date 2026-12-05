@@ -26,6 +26,9 @@ class Fixture(LibraryFixture):
         self.untrusted_link = False
         self.fail_next_account = False
         self.lose_next_login_response = False
+        self.stall_next_login = False
+        self.stalled_login = asyncio.Event()
+        self.release_login = asyncio.Event()
         self.songs["song1"]["vocalists"] = [{"id": "a", "name": "Singer 1", "color": "#b8cd91"},
                                                 {"id": "b", "name": "Singer 2", "color": "#9ebdd1"}]
         self.songs["song1"]["title"] = "Synthetic login test"
@@ -53,6 +56,10 @@ class Fixture(LibraryFixture):
                 if self.lose_next_login_response:
                     self.lose_next_login_response = False
                     return await route.abort()
+                if self.stall_next_login:
+                    self.stall_next_login = False
+                    self.stalled_login.set()
+                    await self.release_login.wait()
             elif path == "/api/agent/login/cancel":
                 self.account["login"] = {"status": "cancelled"}
             elif path == "/api/agent/logout":
@@ -74,6 +81,12 @@ async def check(browser, width, screenshots):
     errors = []
     context = await browser.new_context(viewport={"width": width, "height": 900}, has_touch=True)
     page = await context.new_page()
+    await page.add_init_script("""window.SpeechRecognition = class {
+      constructor() { window.fixtureRecognition = this; }
+      start() { window.fixtureListening = true; this.onstart?.(); }
+      stop() { window.fixtureListening = false; this.onend?.(); }
+      abort() { window.fixtureListening = false; this.onend?.(); }
+    };""")
     page.on("pageerror", lambda error: errors.append(str(error)))
     await page.route("**/*", fixture.route)
     try:
@@ -106,12 +119,33 @@ async def check(browser, width, screenshots):
         await expect(page.locator("#account-status")).to_contain_text("Signed in with ChatGPT (plus)")
         await expect(page.locator("#chatgpt-code")).not_to_be_visible()
         await expect(page.locator("#chatgpt-auth-link")).not_to_be_visible()
+        await expect(page.locator("#send-chat")).to_be_disabled()
+        await expect(page.locator("#microphone")).to_be_disabled()
+        await expect(page.locator("#account-status")).to_contain_text("Agent chat is disabled")
+        fixture.account["chat_available"] = False
+        await page.locator("#chatgpt-refresh").tap()
+        await expect(page.locator("#send-chat")).to_be_disabled()
+        # Hypothetical capable fixture exercises UI behavior only. Production
+        # Codex 0.174.0 always reports false and never starts inference.
+        fixture.account["chat_available"] = True
+        await page.locator("#chatgpt-refresh").tap()
         await expect(page.locator("#send-chat")).to_be_enabled()
         await page.locator("#chat-message").fill("Read the synthetic sheet.")
         await page.locator("#send-chat").tap()
         await expect(page.locator("#chat-log")).to_contain_text("SIMULATED response")
         await expect(page.locator("#chat-log .message-label").last).to_have_text("CHATGPT · CODEX")
+        await page.locator("#microphone").tap()
+        await expect(page.locator("#microphone")).to_have_text("Stop & send")
+        fixture.fail_next_account = True
+        await page.locator("#chatgpt-refresh").tap()
+        await expect(page.locator("#account-status")).to_contain_text("could not be confirmed")
+        assert not await page.evaluate("window.fixtureListening"), "Uncertain account must stop microphone"
+        await expect(page.locator("#microphone")).to_be_disabled()
+        await page.locator("#chatgpt-refresh").tap()
+        await expect(page.locator("#microphone")).to_be_enabled()
+        await page.locator("#microphone").tap()
         await page.locator("#chatgpt-logout").tap()
+        assert not await page.evaluate("window.fixtureListening"), "Auth transition must stop microphone"
         await expect(page.locator("#account-status")).to_contain_text("Signed out")
         await expect(page.locator("#send-chat")).to_be_disabled()
         # Defense in depth: untrusted URL must never become a clickable link.
@@ -145,6 +179,21 @@ async def check(browser, width, screenshots):
         assert len([r for r in fixture.requests if r[0] == "POST"]) == posts
         await page.locator("#chatgpt-cancel").tap()
         await expect(page.locator("#chatgpt-login")).to_be_enabled()
+        # A hanging accepted POST needs a bounded unknown outcome, not a replay.
+        await page.clock.install()
+        fixture.stall_next_login = True
+        await page.locator("#chatgpt-login").tap()
+        await fixture.stalled_login.wait()
+        await page.clock.run_for(21000)
+        await expect(page.locator("#account-status")).to_contain_text("could not be confirmed")
+        await expect(page.locator("#chatgpt-refresh")).to_be_enabled()
+        posts = len([r for r in fixture.requests if r[0] == "POST"])
+        await page.locator("#chatgpt-refresh").tap()
+        await expect(page.locator("#chatgpt-cancel")).to_be_visible()
+        assert len([r for r in fixture.requests if r[0] == "POST"]) == posts
+        fixture.release_login.set()
+        await page.locator("#chatgpt-cancel").tap()
+        await expect(page.locator("#chatgpt-login")).to_be_enabled()
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert await page.locator("#assistant-dialog").evaluate("el => el.scrollWidth <= el.clientWidth")
         sizes = await page.locator("#chatgpt-account button:visible, #chatgpt-account summary:visible").evaluate_all(
@@ -153,7 +202,7 @@ async def check(browser, width, screenshots):
         assert not errors, errors
         assert not fixture.external, fixture.external
         return {"width": width, "status": "PASS", "provider_calls": 0,
-                "checks": ["no-eager-auth", "browser-login", "cancel", "device-code", "signed-in-chat", "logout", "reject-untrusted-link", "no-retry", "keyboard", "touch", "layout"]}
+                "checks": ["no-eager-auth", "browser-login", "cancel", "device-code", "fail-closed-agent", "synthetic-capable-chat", "logout", "reject-untrusted-link", "no-retry", "bounded-wait", "speech-stops-on-auth", "keyboard", "touch", "layout"]}
     finally:
         await context.close()
 

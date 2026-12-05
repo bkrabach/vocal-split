@@ -72,7 +72,7 @@ class LiveCalls:
 
     def status(self):
         agent = self.agent.status()
-        ready = agent.get("signed_in", False) if agent.get("backend") == "codex" else agent["available"]
+        ready = (agent.get("signed_in", False) and agent.get("chat_available") is True) if agent.get("backend") == "codex" else agent["available"]
         configured = bool(os.environ.get("OPENAI_API_KEY")) and ready
         return {"model": MODEL, "available": configured,
                 "detail": "Start Live to connect GPT Live 1.1. Provider access is checked then; duration and agent usage are billed." if configured else "Live requires a separate server-side OpenAI API key and a ready arrangement agent. ChatGPT sign-in alone does not include GPT Live voice."}

@@ -49,6 +49,9 @@ class AppServer(ThreadingHTTPServer):
         self.data = Path(data).resolve()
         self.data.mkdir(parents=True, exist_ok=True)
         self.data.chmod(0o700)
+        # Establish the private directory boundary before writing arrangements
+        # or local capabilities (Windows uses a protected current-user DACL).
+        self.capture = Capture(self.data / "review.sqlite3")
         self.store = Store(self.data / "arrangement.sqlite3")
         self.access = secret_file(self.data / "access-token")
         self.mcp_token = secret_file(self.data / "mcp-token")
@@ -61,7 +64,6 @@ class AppServer(ThreadingHTTPServer):
         self.allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", urlsplit(self.origin).netloc}
         self.origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}", self.origin}
         self.secure_cookie = self.origin.startswith("https://")
-        self.capture = Capture(self.data / "review.sqlite3")
         self.performance = Performance(lambda: self.store.read().get("song_id"))
         doc = self.store.read()
         self.review_session = self.capture.new_session("application", {"song_id": doc.get("song_id"), "revision": doc["revision"]})

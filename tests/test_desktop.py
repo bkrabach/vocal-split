@@ -70,7 +70,7 @@ class SessionTests(unittest.TestCase):
                 receipt = Path(folder) / f"acl-{index}.txt"
                 subprocess.run(["icacls", str(target), "/save", str(receipt), "/q"],
                                check=True, stdout=subprocess.DEVNULL, timeout=10)
-                descriptor = receipt.read_text(encoding="utf-16")
+                descriptor = receipt.read_bytes().decode("utf-16-le").lstrip("\ufeff")
                 self.assertIn("D:P", descriptor)
                 self.assertEqual(descriptor.count("(A;"), 1, descriptor)
                 self.assertIn(f";FA;;;{sid})", descriptor)

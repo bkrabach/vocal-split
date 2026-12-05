@@ -208,6 +208,7 @@ def _windows_private_file(path):
     security.GetSecurityDescriptorControl.argtypes = [
         pointer, ctypes.POINTER(w.WORD), ctypes.POINTER(w.DWORD)]
     security.EqualSid.argtypes = [pointer, pointer]
+    security.IsWellKnownSid.argtypes = [pointer, ctypes.c_int]
     security.GetAce.argtypes = [pointer, w.DWORD, ctypes.POINTER(pointer)]
     security.SetSecurityInfo.argtypes = [w.HANDLE, ctypes.c_int, w.DWORD, pointer, pointer, pointer, pointer]
     security.SetSecurityInfo.restype = w.DWORD
@@ -290,7 +291,12 @@ def _windows_private_file(path):
                 result(security.GetSecurityInfo(
                     handle, 1, 5, ctypes.byref(owner), None, ctypes.byref(current_acl),
                     None, ctypes.byref(current_sd)))
-                if not security.EqualSid(owner, sid):
+                # Elevated Windows accounts can create per-user folders with
+                # Administrators as the default owner. That group is already
+                # privileged to override DACLs; no ordinary foreign owner is
+                # accepted and ownership is never taken from another user.
+                privileged_directory_owner = directory and security.IsWellKnownSid(owner, 26)
+                if not security.EqualSid(owner, sid) and not privileged_directory_owner:
                     raise ValueError("Review storage must be owned by the current user.")
             finally:
                 if current_sd.value:

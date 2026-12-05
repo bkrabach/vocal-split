@@ -1,6 +1,8 @@
-"""Build unsigned native installers from tracked app code and pinned Codex assets.
+"""Build native installers from tracked app code and pinned Codex assets.
 
 Run on the target OS/architecture with Python 3.13 and .[desktop] installed.
+Default builds are unsigned/ad-hoc. --sign-macos requires Developer ID and an
+existing explicit notarytool Keychain profile; it signs and notarizes app + DMG.
 No project checkout, home folder, credentials, or user data is bundled.
 """
 from __future__ import annotations
@@ -8,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 from importlib import metadata
+import importlib.util
 import json
 from pathlib import Path, PurePosixPath
 import platform
@@ -217,7 +220,19 @@ def third_party_notices(notices):
     (notices / "python-dependencies.json").write_text(json.dumps(inventory, indent=2), encoding="utf-8")
 
 
-def build(output):
+def signing_support():
+    # Explicit local path: do not import PyPI's unrelated `packaging` package.
+    spec = importlib.util.spec_from_file_location("vocal_split_macos_signing",
+                                                PACKAGING / "macos_signing.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def build(output, *, sign_macos=False):
+    mac_signing = signing_support()
+    # Fail closed before downloads, staging, or modifying an output directory.
+    signing = mac_signing.configuration() if sign_macos else None
     target = native_target()
     manifest = json.loads((PACKAGING / "codex-assets.json").read_text(encoding="utf-8"))
     app_version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
@@ -229,6 +244,8 @@ def build(output):
     with tempfile.TemporaryDirectory(prefix="vocal-split-build-") as folder:
         stage = Path(folder)
         source_hashes = stage_source(stage)
+        for name in ("build.py", "macos_signing.py"):
+            source_hashes["packaging/" + name] = digest(PACKAGING / name)
         notices = stage / "notices"
         notices.mkdir()
         vendor = stage / "vocal_split" / "vendor"
@@ -242,9 +259,14 @@ def build(output):
         for notice in manifest["notices"]:
             download(notice["url"], notice["sha256"], notices / notice["filename"], limit=20_000_000)
         third_party_notices(notices)
+        signing_notice = (
+            "Developer ID signing and Apple notarization requested; release verification\n"
+            "is recorded separately in the completed build-manifest.json.\n" if signing else
+            "Unsigned development build; macOS builds are ad-hoc signed, not notarized.\n"
+        )
         build_info = (
             f"Vocal Split {app_version} - {target}\n"
-            "Unsigned development build; macOS builds are ad-hoc signed, not notarized.\n"
+            f"{signing_notice}"
             "Native launcher + local browser manual arrangement workspace.\n"
             "Experimental ChatGPT sign-in is optional. ChatGPT arrangement editing is\n"
             "disabled: stock Codex cannot enforce an app-tools-only filesystem boundary.\n"
@@ -258,7 +280,8 @@ def build(output):
         version = smoke_codex(binary)
         subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
                         "--distpath", str(stage / "dist"), "--workpath", str(stage / "work"),
-                        str(stage / "vocal-split.spec")], cwd=stage, check=True)
+                        str(stage / "vocal-split.spec")], cwd=stage, check=True,
+                       env=mac_signing.pyinstaller_environment(signing))
         bundle = stage / "dist" / ("Vocal Split" if target.startswith("windows") else "Vocal Split.app")
         executable = bundle / ("Vocal Split.exe" if target.startswith("windows") else "Contents/MacOS/Vocal Split")
         vendor_output = bundled_vendor(bundle, target)
@@ -269,8 +292,14 @@ def build(output):
         if target.startswith("macos"):
             # Sign only the outer app after adding resources. Do not --deep
             # re-sign upstream Codex binaries or erase their JIT entitlements.
-            subprocess.run(["codesign", "--force", "--sign", "-", str(bundle)], check=True)
-            subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
+            if signing:
+                mac_signing.sign_app(bundle, signing)
+                if tree_hashes(vendor_output) != vendor_hashes:
+                    raise RuntimeError("Signing unexpectedly modified upstream Codex resources.")
+                mac_signing.notarize_app(bundle, output, signing)
+            else:
+                subprocess.run(["codesign", "--force", "--sign", "-", str(bundle)], check=True)
+                subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
             if tree_hashes(vendor_output) != vendor_hashes:
                 raise RuntimeError("Signing unexpectedly modified upstream Codex resources.")
         subprocess.run([sys.executable, str(PACKAGING / "check_native.py"), str(executable),
@@ -296,8 +325,8 @@ def build(output):
                     subprocess.run([str(uninstaller), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
                                    check=True, timeout=120)
         else:
-            # PyInstaller ad-hoc signs its bootloader and nested binaries. This
-            # verifies integrity, NOT a Developer ID identity or notarization.
+            # Retain the existing integrity check in both signing modes; the
+            # signed path additionally verifies Apple trust and notarization.
             subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
             payload = stage / "dmg-payload"
             payload.mkdir()
@@ -307,6 +336,8 @@ def build(output):
             name = f"VocalSplit-{app_version}-macos-{arch_name}.dmg"
             subprocess.run(["hdiutil", "create", "-volname", "Vocal Split", "-srcfolder", str(payload),
                             "-ov", "-format", "UDZO", str(output / name)], check=True)
+            if signing:
+                mac_signing.sign_and_notarize_dmg(output / name, output, signing)
             mounted = stage / "mounted-dmg"
             mounted.mkdir()
             subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint",
@@ -315,6 +346,8 @@ def build(output):
                 installed = stage / "installed/Vocal Split.app"
                 shutil.copytree(mounted / "Vocal Split.app", installed, symlinks=True)
                 subprocess.run(["codesign", "--verify", "--deep", "--strict", str(installed)], check=True)
+                if signing:
+                    mac_signing.verify_installed_app(installed)
                 subprocess.run([sys.executable, str(PACKAGING / "check_native.py"),
                                 str(installed / "Contents/MacOS/Vocal Split"),
                                 str(output / "installed-native-tests")], check=True)
@@ -328,8 +361,12 @@ def build(output):
             "source_sha256": source_hashes, "python": sys.version.split()[0],
             "pyinstaller": metadata.version("pyinstaller"), "codex": asset,
             "codex_version_smoke": version, "codex_tree_sha256": vendor_hashes,
-            "notices": manifest["notices"], "signing": "unsigned" if target.startswith("windows") else "ad-hoc",
-            "notarized": False, "account_or_provider_tested": False,
+            "notices": manifest["notices"],
+            "signing": "developer-id" if signing else (
+                "unsigned" if target.startswith("windows") else "ad-hoc"),
+            # Reached only after both Apple acceptances, stapling, Gatekeeper,
+            # and installed-payload checks. Never an optimistic pre-build claim.
+            "notarized": bool(signing), "account_or_provider_tested": False,
             "native_tests": ["self-test", "ui-smoke-test", "installed-self-test",
                              "installed-ui-smoke-test"],
             "chat_available": False,
@@ -348,5 +385,9 @@ def build(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="Empty native artifact directory")
+    parser.add_argument("--sign-macos", action="store_true",
+                        help="Require native Mac Developer ID signing and app + DMG notarization; "
+                             "uses AMPLIFIER_SIGNING_IDENTITY, optional AMPLIFIER_SIGNING_KEYCHAIN, "
+                             "and explicit AMPLIFIER_NOTARY_PROFILE (existing Keychain profile)")
     args = parser.parse_args()
-    build(args.output)
+    build(args.output, sign_macos=args.sign_macos)

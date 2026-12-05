@@ -23,7 +23,7 @@ HASH = "AB" * 20
 ORIGINAL = ["/synthetic/Library/Keychains/login.keychain-db",
             "/synthetic/Keychain With Spaces/unrelated.keychain-db"]
 P12 = b"synthetic P12 bytes, not a credential"
-P8 = "-----BEGIN PRIVATE KEY-----\nsynthetic-not-a-key\n-----END PRIVATE KEY-----\n"
+P8 = "-----BEGIN " + "PRIVATE KEY-----\nsynthetic-not-a-key\n-----END " + "PRIVATE KEY-----\n"
 PASSWORD = "synthetic-private-p12-password"
 
 

@@ -164,6 +164,8 @@ class NotarizationTests(unittest.TestCase):
         with patch.object(signing.subprocess, "run", side_effect=runner):
             result = signing.notarize_file(self.artifact, self.receipt, CONFIG)
         self.assertEqual([c[2] for c in commands], ["submit", "info", "wait", "info"])
+        for command in commands:
+            self.assertEqual(command[command.index("--keychain") + 1], CONFIG.keychain)
         self.assertEqual(result["state"], "accepted")
         self.assertEqual(result["submitted_sha256"], signing._sha256(self.artifact))
         self.assertEqual(set(result), {"file", "submitted_sha256", "created_at", "updated_at",
@@ -182,6 +184,20 @@ class NotarizationTests(unittest.TestCase):
             signing.notarize_file(self.artifact, self.receipt, CONFIG)
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args.args[0][2:4], ["info", ID])
+        self.assertEqual(run.call_args.args[0][run.call_args.args[0].index("--keychain") + 1], CONFIG.keychain)
+
+    def test_explicit_notary_keychain_and_default_profile(self):
+        for chain in (None, "/private/separate-notary.keychain-db"):
+            self.receipt.unlink(missing_ok=True)
+            config = signing.SigningConfig(IDENTITY, CONFIG.profile, notary_keychain=chain)
+            with patch.object(signing.subprocess, "run", side_effect=[response(), response()]) as run:
+                signing.notarize_file(self.artifact, self.receipt, config)
+            for call in run.call_args_list:
+                command = call.args[0]
+                if chain is None:
+                    self.assertNotIn("--keychain", command)
+                else:
+                    self.assertEqual(command[command.index("--keychain") + 1], chain)
 
     def test_submit_response_needs_only_public_id_before_authoritative_info(self):
         initial = subprocess.CompletedProcess([], 0, json.dumps({

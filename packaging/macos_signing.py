@@ -28,10 +28,11 @@ STATUSES = {"Accepted", "In Progress", "Invalid", "Rejected"}
 
 
 class SigningConfig:
-    def __init__(self, identity, profile, keychain=None):
+    def __init__(self, identity, profile, keychain=None, notary_keychain=None):
         self.identity = identity
         self.profile = profile
         self.keychain = keychain
+        self.notary_keychain = notary_keychain or keychain
 
 
 def _run(args, *, timeout=120):
@@ -65,6 +66,7 @@ def configuration(env=None, system=None):
         raise RuntimeError("AMPLIFIER_SIGNING_IDENTITY must name a Developer ID Application identity.")
     profile = _setting(env, "AMPLIFIER_NOTARY_PROFILE")
     keychain = _setting(env, "AMPLIFIER_SIGNING_KEYCHAIN", required=False)
+    notary_keychain = _setting(env, "AMPLIFIER_NOTARY_KEYCHAIN", required=False)
     for tool in ("codesign", "security", "xcrun", "ditto", "spctl", "hdiutil"):
         if not shutil.which(tool):
             raise RuntimeError(f"macOS signing tool is missing: {tool}.")
@@ -82,7 +84,7 @@ def configuration(env=None, system=None):
         # Python/Tk payload ad-hoc or mutate the user's Keychain search list.
         raise RuntimeError("The Developer ID identity must also be available through the "
                            "normal Keychain search list for PyInstaller.")
-    return SigningConfig(identity, profile, keychain)
+    return SigningConfig(identity, profile, keychain, notary_keychain)
 
 
 def pyinstaller_environment(signing=None, env=None):
@@ -206,6 +208,10 @@ def notarize_file(artifact, receipt, signing, *, wait_seconds=1800):
     Rejected submissions are terminal. No log/account/credential data is saved.
     """
     artifact, receipt = Path(artifact), Path(receipt)
+    auth = ["--keychain-profile", signing.profile]
+    if signing.notary_keychain:
+        auth += ["--keychain", signing.notary_keychain]
+    auth += ["--output-format", "json"]
     sha = _sha256(artifact)
     if receipt.exists():
         try:
@@ -230,8 +236,7 @@ def notarize_file(artifact, receipt, signing, *, wait_seconds=1800):
         _save(receipt, record, exclusive=True)
         try:
             code, ident, status = _notary_call(
-                ["xcrun", "notarytool", "submit", str(artifact), "--keychain-profile",
-                 signing.profile, "--output-format", "json"], timeout=120)
+                ["xcrun", "notarytool", "submit", str(artifact), *auth], timeout=120)
         except (OSError, subprocess.SubprocessError, UnicodeError):
             _unknown(receipt, record)
         if ident:
@@ -244,7 +249,7 @@ def notarize_file(artifact, receipt, signing, *, wait_seconds=1800):
             _unknown(receipt, record)
 
     ident = record["submission_id"]
-    common = ["--keychain-profile", signing.profile, "--output-format", "json"]
+    common = auth
 
     def query(operation):
         args = ["xcrun", "notarytool", operation, ident, *common]

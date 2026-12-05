@@ -53,13 +53,13 @@ jobs:
           AMPLIFIER_NOTARY_ISSUER_ID: ${{ secrets.AMPLIFIER_NOTARY_ISSUER_ID }}
         run: python packaging/signing_credentials.py setup
       - name: Build, sign, notarize, staple and verify the installed payload
-        if: inputs.recovery_run_id == ''
+        if: inputs.recovery_run_id == '' && inputs.recovery_source == ''
         env:
           AMPLIFIER_SIGNING_IDENTITY: ${{ secrets.AMPLIFIER_SIGNING_IDENTITY }}
           PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR: '1'
         run: python packaging/build.py --sign-macos --output native-artifacts
       - name: Recover exact accepted bytes without signing or submitting
-        if: inputs.recovery_run_id != ''
+        if: inputs.recovery_run_id != '' || inputs.recovery_source != ''
         env:
           GH_TOKEN: ${{ github.token }}
           AMPLIFIER_SIGNING_IDENTITY: ${{ secrets.AMPLIFIER_SIGNING_IDENTITY }}

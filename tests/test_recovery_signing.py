@@ -19,6 +19,11 @@ def digest(path):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_either_recovery_input_selects_recovery_never_a_fresh_build(self):
+        workflow = (ROOT / ".github/workflows/macos-signed.yml").read_text()
+        self.assertIn("if: inputs.recovery_run_id == '' && inputs.recovery_source == ''", workflow)
+        self.assertIn("if: inputs.recovery_run_id != '' || inputs.recovery_source != ''", workflow)
+
     def test_paths_refuse_absolute_parent_and_windows_escape(self):
         for path in ("/tmp/file", "../../file", "dir/../file", "dir\\file", ""):
             with self.subTest(path=path), self.assertRaises(RuntimeError):

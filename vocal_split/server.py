@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -41,7 +42,10 @@ def secret_file(path):
 class AppServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, data, runtime, agent_home, public_origin=None):
+    def __init__(self, address, data, runtime, agent_home, public_origin=None, *,
+                 agent_backend="constellation", codex_binary=None, codex_home=None):
+        if agent_backend not in ("constellation", "codex"):
+            raise Invalid("Unknown agent backend.")
         self.data = Path(data).resolve()
         self.data.mkdir(parents=True, exist_ok=True)
         self.data.chmod(0o700)
@@ -51,6 +55,9 @@ class AppServer(ThreadingHTTPServer):
         super().__init__(address, Handler)
         port = self.server_address[1]
         self.origin = public_origin or f"http://127.0.0.1:{port}"
+        # A stripped-header reverse proxy cannot prove its original peer was
+        # local. Account controls are disabled completely in public deployments.
+        self.local_accounts = public_origin is None and address[0] in ("127.0.0.1", "localhost", "::1")
         self.allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", urlsplit(self.origin).netloc}
         self.origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}", self.origin}
         self.secure_cookie = self.origin.startswith("https://")
@@ -58,9 +65,34 @@ class AppServer(ThreadingHTTPServer):
         self.performance = Performance(lambda: self.store.read().get("song_id"))
         doc = self.store.read()
         self.review_session = self.capture.new_session("application", {"song_id": doc.get("song_id"), "revision": doc["revision"]})
-        self.agent = Agent(runtime, agent_home, self.data / "agent-workspace", f"http://127.0.0.1:{port}/mcp", self.mcp_token,
-                           capture=self.capture)
+        if agent_backend == "codex":
+            from .codex_agent import CodexAgent
+            self.agent = CodexAgent(codex_binary or Path(__file__).parent / "vendor" / ("codex.exe" if os.name == "nt" else "codex"),
+                                    codex_home or self.data / "codex", self.data / "agent-workspace",
+                                    self.execute_agent_tool, capture=self.capture)
+        else:
+            self.agent = Agent(runtime, agent_home, self.data / "agent-workspace", f"http://127.0.0.1:{port}/mcp", self.mcp_token,
+                               capture=self.capture)
         self.live = LiveCalls(self.store, self.agent, capture=self.capture)
+
+    def execute_agent_tool(self, name, arguments):
+        """One dispatch boundary for ACP/MCP and Codex dynamic tools."""
+        if name not in {t["name"] for t in TOOLS + EXTRA_TOOLS}:
+            raise Invalid("Unknown Vocal Split tool.")
+        if name in {t["name"] for t in EXTRA_TOOLS}:
+            review_id = getattr(self.agent, "review_session_id", None) or self.review_session
+            return execute_app_tool(self.store, self.capture, review_id, name, arguments,
+                                    performance=self.performance,
+                                    browser_id=getattr(self.agent, "request_browser_id", None),
+                                    song_id=getattr(self.agent, "request_song_id", None))
+        if name == "edit_arrangement":
+            expected_song = getattr(self.agent, "request_song_id", None)
+            if expected_song is not None and expected_song != self.store.read().get("song_id"):
+                raise Conflict("The open song changed after this request began. No edit was applied. Ask again for the currently open song.")
+        value = execute(self.store, name, arguments)
+        if name == "edit_arrangement" and getattr(self.agent, "request_song_id", None) is not None:
+            self.agent.request_song_id = value.get("song_id")
+        return value
 
     def server_close(self):
         try:
@@ -116,6 +148,28 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def local_agent_auth(self, *, mutation=False):
+        # A reverse proxy/public listener must never become a shared account UI.
+        try:
+            loopback = ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            loopback = False
+        host = self.headers.get("Host", "")
+        local_hosts = {f"127.0.0.1:{self.server.server_address[1]}", f"localhost:{self.server.server_address[1]}"}
+        if (not self.server.local_accounts or not loopback or host not in local_hosts or any(
+                self.headers.get(name) for name in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP"))):
+            self.json({"error": "ChatGPT account controls are available only on this desktop's loopback address."}, 403)
+            return False
+        origin = self.headers.get("Origin")
+        if (mutation or origin is not None) and origin not in {
+                f"http://127.0.0.1:{self.server.server_address[1]}", f"http://localhost:{self.server.server_address[1]}"}:
+            self.json({"error": "An exact local Origin is required for account changes."}, 403)
+            return False
+        if not hasattr(self.server.agent, "account"):
+            self.json({"error": "ChatGPT sign-in is available with the Codex desktop backend, not Constellation."}, 400)
+            return False
+        return True
+
     def do_GET(self):
         if not self.valid_host():
             return
@@ -142,6 +196,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"error": "Open the private access link shown by the Vocal Split server."}, 401)
         if url.path == "/api/state":
             return self.json(self.server.store.read())
+        if url.path == "/api/agent/account":
+            if not self.local_agent_auth():
+                return
+            try:
+                return self.json(self.server.agent.account())
+            except Invalid as exc:
+                return self.json({**self.server.agent.status(), "error": str(exc)}, 400)
         if url.path == "/api/performance":
             try:
                 visible = query.get("visible", [None])[0]
@@ -177,7 +238,11 @@ class Handler(BaseHTTPRequestHandler):
             except (Invalid, ValueError) as exc:
                 return self.json({"error": str(exc)}, 400)
         if url.path == "/api/status":
-            return self.json({"agent": self.server.agent.status(), "voice": {"mode": "browser", "live": self.server.live.status()}})
+            agent_status = self.server.agent.status()
+            live_status = self.server.live.status()
+            if agent_status.get("backend") == "codex" and agent_status.get("chat_available") is not True:
+                live_status = {**live_status, "available": False, "detail": agent_status["detail"]}
+            return self.json({"agent": agent_status, "voice": {"mode": "browser", "live": live_status}})
         if url.path.startswith("/api/live/calls/"):
             try:
                 return self.json(self.server.live.get(url.path.rsplit("/", 1)[-1]))
@@ -224,6 +289,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise Invalid("Request must be a JSON object.")
             if path == "/mcp":
                 return self.mcp(body)
+            if path in ("/api/agent/login", "/api/agent/login/cancel", "/api/agent/logout"):
+                if not self.local_agent_auth(mutation=True):
+                    return
+                if path == "/api/agent/login":
+                    if set(body) != {"method"}:
+                        raise Invalid("Specify only method: browser or device.")
+                    return self.json(self.server.agent.login(body["method"]))
+                if body:
+                    raise Invalid("This account operation takes an empty object.")
+                if path == "/api/agent/login/cancel":
+                    return self.json(self.server.agent.cancel_login())
+                return self.json(self.server.agent.logout())
             if path == "/api/performance/ack":
                 return self.json(self.server.performance.ack(
                     body.get("client_id"), body.get("id"), body.get("ok"),
@@ -255,6 +332,9 @@ class Handler(BaseHTTPRequestHandler):
                                                expected_song_id=current.get("song_id"), browser_id=browser_id)
                 return self.json({"reply": reply, "state": self.server.store.read()})
             if path == "/api/live/calls":
+                agent_status = self.server.agent.status()
+                if agent_status.get("backend") == "codex" and agent_status.get("chat_available") is not True:
+                    raise Invalid(agent_status["detail"])
                 browser_uuid(body.get("browser_id"), optional=True)
                 return self.json(self.server.live.create(body), 201)
             if path == "/api/live/context":
@@ -295,21 +375,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"tools": TOOLS + EXTRA_TOOLS}
             elif method == "tools/call":
                 try:
-                    if params.get("name") in {t["name"] for t in EXTRA_TOOLS}:
-                        review_id = getattr(self.server.agent, "review_session_id", None) or self.server.review_session
-                        value = execute_app_tool(self.server.store, self.server.capture, review_id,
-                                                 params.get("name"), params.get("arguments", {}),
-                                                 performance=self.server.performance,
-                                                 browser_id=getattr(self.server.agent, "request_browser_id", None),
-                                                 song_id=getattr(self.server.agent, "request_song_id", None))
-                    else:
-                        if params.get("name") == "edit_arrangement":
-                            expected_song = getattr(self.server.agent, "request_song_id", None)
-                            if expected_song is not None and expected_song != self.server.store.read().get("song_id"):
-                                raise Conflict("The open song changed after this request began. No edit was applied. Ask again for the currently open song.")
-                        value = execute(self.server.store, params.get("name"), params.get("arguments", {}))
-                        if params.get("name") == "edit_arrangement" and getattr(self.server.agent, "request_song_id", None) is not None:
-                            self.server.agent.request_song_id = value.get("song_id")
+                    value = self.server.execute_agent_tool(params.get("name"), params.get("arguments", {}))
                     result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}], "isError": False}
                 except Invalid as exc:
                     result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
@@ -327,9 +393,13 @@ def main():
     parser.add_argument("--data", default=".data")
     parser.add_argument("--runtime", default=".tools/runtime/agent-runtime")
     parser.add_argument("--agent-home", default=".agent")
+    parser.add_argument("--agent-backend", choices=("constellation", "codex"), default="constellation")
+    parser.add_argument("--codex-binary", help="Pinned Codex 0.174.0 executable (desktop bundles its own).")
+    parser.add_argument("--codex-home", help="Application-owned Codex state directory; never use a shared ~/.codex.")
     parser.add_argument("--public-origin", help="Exact HTTPS reverse-proxy origin; does not create a proxy or TLS certificate")
     args = parser.parse_args()
-    server = AppServer((args.host, args.port), args.data, args.runtime, args.agent_home, args.public_origin)
+    server = AppServer((args.host, args.port), args.data, args.runtime, args.agent_home, args.public_origin,
+                       agent_backend=args.agent_backend, codex_binary=args.codex_binary, codex_home=args.codex_home)
     def stop(signum, frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
     signal.signal(signal.SIGTERM, stop)

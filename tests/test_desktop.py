@@ -16,8 +16,9 @@ class PathsTests(unittest.TestCase):
                          Path("/users/test/Library/Application Support/Vocal Split"))
         self.assertEqual(desktop.data_directory("win32", {"LOCALAPPDATA": "/users/test/local"}, "/unused"),
                          Path("/users/test/local/VocalSplit"))
-        self.assertEqual(desktop.data_directory("linux", {"XDG_DATA_HOME": "/synthetic/data"}, "/unused"),
-                         Path("/synthetic/data/vocal-split"))
+        absolute_data = str(Path(tempfile.gettempdir()).resolve() / "synthetic-data")
+        self.assertEqual(desktop.data_directory("linux", {"XDG_DATA_HOME": absolute_data}, "/unused"),
+                         Path(absolute_data) / "vocal-split")
         self.assertEqual(desktop.data_directory("linux", {"XDG_DATA_HOME": "relative"}, "/users/test"),
                          Path("/users/test/.local/share/vocal-split"))
 
@@ -52,6 +53,28 @@ class LockTests(unittest.TestCase):
 
 
 class SessionTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows DACL boundary")
+    def test_windows_capture_has_only_current_user_protected_acl(self):
+        import csv
+        from vocal_split.capture import Capture
+        with tempfile.TemporaryDirectory() as folder:
+            parent = Path(folder) / "review"
+            path = parent / "review.sqlite3"
+            with Capture(path) as capture:
+                capture.new_session("test")
+            # Inspect effective security descriptors, not chmod's DOS flags.
+            output = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"],
+                                             text=True, timeout=10)
+            sid = next(csv.reader(output.strip().splitlines()))[-1]
+            for index, target in enumerate((parent, path)):
+                receipt = Path(folder) / f"acl-{index}.txt"
+                subprocess.run(["icacls", str(target), "/save", str(receipt), "/q"],
+                               check=True, stdout=subprocess.DEVNULL, timeout=10)
+                descriptor = receipt.read_text(encoding="utf-16")
+                self.assertIn("D:P", descriptor)
+                self.assertEqual(descriptor.count("(A;"), 1, descriptor)
+                self.assertIn(f";FA;;;{sid})", descriptor)
+
     def test_backend_binding_and_owned_cleanup(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -70,17 +93,19 @@ class SessionTests(unittest.TestCase):
         factory = Mock(return_value=server)
         with tempfile.TemporaryDirectory() as folder:
             session = desktop.DesktopSession(folder, factory)
-            session.start()
-            thread = session.thread
-            args, kwargs = factory.call_args
-            self.assertEqual(args[0], ("127.0.0.1", 0))
-            self.assertEqual(kwargs["agent_backend"], "codex")
-            self.assertEqual(kwargs["codex_home"], Path(folder) / "codex")
-            self.assertEqual(kwargs["codex_binary"], desktop.codex_binary())
-            with patch.object(desktop.webbrowser, "open", return_value=True) as opened:
-                self.assertTrue(session.open_workspace())
-                self.assertIn("access=synthetic-capability", opened.call_args.args[0])
-            session.close()
+            try:
+                session.start()
+                thread = session.thread
+                args, kwargs = factory.call_args
+                self.assertEqual(args[0], ("127.0.0.1", 0))
+                self.assertEqual(kwargs["agent_backend"], "codex")
+                self.assertEqual(kwargs["codex_home"], Path(folder).resolve() / "codex")
+                self.assertEqual(kwargs["codex_binary"], desktop.codex_binary())
+                with patch.object(desktop.webbrowser, "open", return_value=True) as opened:
+                    self.assertTrue(session.open_workspace())
+                    self.assertIn("access=synthetic-capability", opened.call_args.args[0])
+            finally:
+                session.close()
             session.close()
             self.assertFalse(thread.is_alive())
             self.assertTrue(server.socket.fileno() < 0)
@@ -177,7 +202,7 @@ class PackagingTests(unittest.TestCase):
             (root / "bin/codex").write_bytes(b"synthetic")
             self.builder["adapt_entrypoint"](root, "macos-aarch64")
             self.assertTrue((root / "codex").is_symlink())
-            self.assertEqual((root / "codex").resolve(), root / "bin/codex")
+            self.assertEqual((root / "codex").resolve(), (root / "bin/codex").resolve())
 
     def test_binary_architecture_rejects_mismatch(self):
         import struct

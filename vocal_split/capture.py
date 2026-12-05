@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import threading
 import uuid
 
@@ -26,7 +27,7 @@ MAX_EXPORT_EVENTS = 10_000
 MAX_EXPORT_BYTES = 8_388_608
 REDACTED = "[REDACTED]"
 PRIVACY = {
-    "storage": "local private SQLite; directory 0700, database 0600",
+    "storage": "local private SQLite; POSIX directory 0700/database 0600; Windows protected current-user DACL",
     "content": "Public transcripts, feedback and allow-listed public tool/events only.",
     "excluded": ["raw audio", "SDP", "credentials", "cookies", "environment",
                  "private thoughts/reasoning", "opaque provider payloads"],
@@ -177,18 +178,109 @@ def _page(value, maximum, name):
     return min(value, maximum)
 
 
+def _windows_private_file(path):
+    """Protect the directory/file with a current-user-only, noninherited DACL.
+
+    Windows chmod cannot establish this boundary. Every failed security API
+    aborts before SQLite opens. The handle opens the reparse point itself, not
+    its target, and denies delete-sharing while it is inspected/protected.
+    """
+    import ctypes
+    from ctypes import wintypes as w
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    pointer = ctypes.c_void_p
+    kernel.GetCurrentProcess.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    kernel.LocalFree.argtypes = [pointer]
+    kernel.LocalFree.restype = pointer
+    security.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE)]
+    security.GetTokenInformation.argtypes = [w.HANDLE, ctypes.c_int, pointer, w.DWORD, ctypes.POINTER(w.DWORD)]
+    security.ConvertSidToStringSidW.argtypes = [pointer, ctypes.POINTER(pointer)]
+    security.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        w.LPCWSTR, w.DWORD, ctypes.POINTER(pointer), ctypes.POINTER(w.DWORD)]
+    security.GetSecurityDescriptorDacl.argtypes = [
+        pointer, ctypes.POINTER(w.BOOL), ctypes.POINTER(pointer), ctypes.POINTER(w.BOOL)]
+    security.SetNamedSecurityInfoW.argtypes = [
+        w.LPWSTR, ctypes.c_int, w.DWORD, pointer, pointer, pointer, pointer]
+    security.SetNamedSecurityInfoW.restype = w.DWORD
+    security.SetSecurityInfo.argtypes = [w.HANDLE, ctypes.c_int, w.DWORD, pointer, pointer, pointer, pointer]
+    security.SetSecurityInfo.restype = w.DWORD
+    kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, pointer, w.DWORD, w.DWORD, w.HANDLE]
+    kernel.CreateFileW.restype = w.HANDLE
+    kernel.GetFileInformationByHandleEx.argtypes = [w.HANDLE, ctypes.c_int, pointer, w.DWORD]
+    token, sid_text, descriptor = w.HANDLE(), pointer(), pointer()
+
+    def check(ok):
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def result(code):
+        if code:
+            raise ctypes.WinError(code)
+
+    try:
+        check(security.OpenProcessToken(kernel.GetCurrentProcess(), 8, ctypes.byref(token)))
+        size = w.DWORD()
+        security.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
+        if not size.value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        user = ctypes.create_string_buffer(size.value)
+        check(security.GetTokenInformation(token, 1, user, size, ctypes.byref(size)))
+        sid = ctypes.cast(user, ctypes.POINTER(pointer))[0]  # TOKEN_USER.User.Sid
+        check(security.ConvertSidToStringSidW(sid, ctypes.byref(sid_text)))
+        sddl = "D:P(A;OICI;FA;;;" + ctypes.wstring_at(sid_text) + ")"
+        check(security.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, 1, ctypes.byref(descriptor), None))
+        present, defaulted, acl = w.BOOL(), w.BOOL(), pointer()
+        check(security.GetSecurityDescriptorDacl(
+            descriptor, ctypes.byref(present), ctypes.byref(acl), ctypes.byref(defaulted)))
+        if not present.value or not acl.value:
+            raise ValueError("Review storage requires a nonempty Windows DACL.")
+        protected_dacl = 4 | 0x80000000
+        result(security.SetNamedSecurityInfoW(
+            str(path.parent), 1, protected_dacl, None, None, acl, None))
+        # GENERIC_READ|WRITE|WRITE_DAC, share read/write but not delete,
+        # OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT|FILE_ATTRIBUTE_NORMAL.
+        handle = kernel.CreateFileW(str(path), 0xC0040000, 3, None, 4, 0x00200080, None)
+        if handle == w.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            attributes = (w.DWORD * 2)()
+            check(kernel.GetFileInformationByHandleEx(handle, 9, attributes, ctypes.sizeof(attributes)))
+            if attributes[0] & (0x400 | 0x10):
+                raise ValueError("Review storage must be a regular file, not a reparse point.")
+            result(security.SetSecurityInfo(handle, 1, protected_dacl, None, None, acl, None))
+        finally:
+            kernel.CloseHandle(handle)
+    finally:
+        if descriptor.value:
+            kernel.LocalFree(descriptor)
+        if sid_text.value:
+            kernel.LocalFree(sid_text)
+        if token.value:
+            kernel.CloseHandle(token)
+
+
 class Capture:
     def __init__(self, path):
         self.path = Path(path).absolute()
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if self.path.parent.is_symlink() or self.path.is_symlink():
+        def linked(path):
+            return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+        if linked(self.path.parent) or linked(self.path):
             raise ValueError("Review storage must not be a symbolic link.")
-        self.path.parent.chmod(0o700)
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-        finally:
-            os.close(fd)
+        if os.name == "nt":
+            _windows_private_file(self.path)
+        else:
+            self.path.parent.chmod(0o700)
+            fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise ValueError("Review storage must be a regular file.")
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
         self._lock = threading.RLock()
         self._closed = False
         self._db = sqlite3.connect(self.path, timeout=10, check_same_thread=False)

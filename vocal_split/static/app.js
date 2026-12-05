@@ -1073,7 +1073,9 @@
   }
   async function accountApi(path, body) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20000);
+    // A cold official runtime needs initialization followed by an account RPC.
+    // Leave room for both bounded operations and cleanup, not just one RPC.
+    const timer = setTimeout(() => controller.abort(), 130000);
     try {
       return await api(path, { signal: controller.signal, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
     } finally { clearTimeout(timer); }
@@ -1087,18 +1089,23 @@
     $("chatgpt-pending").hidden = true;
   }
   function renderAccount(value) {
+    const wasSignedIn = Boolean(account?.signed_in);
     account = value;
-    accountUncertain = false;
-    agentReady = value.chat_available === true && Boolean(value.signed_in);
+    const loginStatus = value.login?.status || "idle";
+    accountUncertain = loginStatus === "unknown";
+    agentReady = !accountUncertain && value.chat_available === true && Boolean(value.signed_in);
     if (!agentReady) stopSpeechForAccount();
-    const pending = value.login?.status === "pending";
+    const pending = loginStatus === "pending";
     clearAccountLink();
     if (pending) {
       try {
         const url = new URL(value.login.auth_url);
-        if (url.protocol !== "https:" || !["auth.openai.com", "chatgpt.com"].includes(url.hostname)
-          || url.username || url.password || (url.port && url.port !== "443")) throw new Error("Untrusted sign-in URL");
+        if (typeof value.login.auth_url !== "string" || value.login.auth_url.length > 16000
+          || /[\s\\\u0000-\u001f\u007f-\uffff]/.test(value.login.auth_url)
+          || url.protocol !== "https:" || !["auth.openai.com", "chatgpt.com"].includes(url.hostname)
+          || url.username || url.password || url.hash || (url.port && url.port !== "443")) throw new Error("Untrusted sign-in URL");
         $("chatgpt-auth-link").href = url.href;
+        $("chatgpt-auth-link").textContent = value.login.browser_opened === true ? "Reopen sign-in page ↗" : "Open sign-in page ↗";
         $("chatgpt-auth-link").hidden = false;
         $("chatgpt-pending").hidden = false;
         if (value.login.method === "device" && typeof value.login.user_code === "string") {
@@ -1113,8 +1120,19 @@
       }
     }
     const signedIn = value.signed_in ? `Signed in with ChatGPT${value.plan ? ` (${String(value.plan).slice(0, 40)})` : ""}. ${agentReady ? "Ready for your next message." : "Agent chat is disabled in this build. Manual arranging still works."}` : "";
-    $("account-status").textContent = signedIn || (pending ? "Waiting for you to finish sign-in in your browser…" : value.detail || "Not signed in. Manual arrangement works without an agent.");
-    $("agent-status").textContent = value.detail || signedIn || "Sign in to use the arrangement agent.";
+    const terminal = {
+      failed: "ChatGPT sign-in did not complete. You can try again or use a code instead.",
+      cancelled: "Sign-in cancelled. You can sign in again when ready.",
+      unknown: "Sign-in could not be confirmed. Use Check sign-in before starting another attempt.",
+    };
+    const waiting = value.login?.method === "device"
+      ? "Enter the code on OpenAI’s page, then return here. Keep the Vocal Split launcher open."
+      : value.login?.browser_opened === true
+        ? "Finish sign-in in the browser that opened, then return here. Keep the Vocal Split launcher open."
+        : "Open the sign-in page below to continue. Keep the Vocal Split launcher open.";
+    $("account-status").textContent = pending ? waiting : terminal[loginStatus] || signedIn
+      || (wasSignedIn ? "Signed out. Manual arranging is ready." : "Not signed in. Sign-in is optional for manual arranging.");
+    $("agent-status").textContent = agentReady ? "ChatGPT connected." : "Manual arranging is ready. ChatGPT agent chat is disabled in this build.";
     updateControls();
     scheduleAccountPoll();
   }

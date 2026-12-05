@@ -95,6 +95,16 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(self.client.kwargs["transport"]["sdp"], self.request["sdp"], "SDP bytes and final CRLF must not be stripped")
         self.assertNotIn("test-only-no-network", json.dumps(result))
 
+    def test_chatgpt_sign_in_is_not_api_voice_access(self):
+        self.agent.status = lambda: {"backend": "codex", "available": True, "signed_in": False}
+        self.assertFalse(self.live.status()["available"], "An installed Codex binary is not a signed-in agent")
+        self.agent.status = lambda: {"backend": "codex", "available": True, "signed_in": True}
+        self.assertTrue(self.live.status()["available"], "Signed-in agent plus explicit API key can use Live")
+        with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
+            result = self.live.status()
+            self.assertFalse(result["available"], "ChatGPT subscription credentials must never enable API voice")
+            self.assertIn("ChatGPT sign-in alone", result["detail"])
+
     def test_capture_saves_transcripts_without_sdp_or_audio(self):
         class Recorder:
             def __init__(self): self.entries = []

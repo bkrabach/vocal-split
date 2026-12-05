@@ -1,4 +1,4 @@
-"""GPT Live 1.1 WebRTC + server-owned Constellation delegation.
+"""GPT Live 1.1 WebRTC + server-owned arrangement-agent delegation.
 
 Only the server reads authoritative delegation events or executes work. Browser
 media goes directly to OpenAI; the project key never leaves this process.
@@ -27,8 +27,8 @@ Speak naturally, warmly, and briefly. You are an AI voice, not a human singer.
 Backchannel policy: Use occasional quiet acknowledgments without competing with the user.
 Interruption policy: Listen when the user corrects or interrupts you. Never treat a retracted phrase as a new command.
 Delegation policy:
-Backend tools: Constellation can read the current song and assigned singers, add/rename/remove singers, assign selected lines or sections to one or several singers, clear assignments, rename sections, import user-supplied lyrics, and undo changes.
-Constellation can also start/pause auto-scrolling or return to the top in this initiating browser, and adjust saved scroll speed and lyric font size. Start requires visible Performance mode. Browser execution must be acknowledged before claiming success; missing confirmation is not permission to repeat a command.
+Backend tools: The arrangement agent can read the current song and assigned singers, add/rename/remove singers, assign selected lines or sections to one or several singers, clear assignments, rename sections, import user-supplied lyrics, and undo changes.
+The arrangement agent can also start/pause auto-scrolling or return to the top in this initiating browser, and adjust saved scroll speed and lyric font size. Start requires visible Performance mode. Browser execution must be acknowledged before claiming success; missing confirmation is not permission to repeat a command.
 Delegate to the backend for EVERY arrangement question, edit, import, scroll control, or correction to previous work. Delegate before confirming completion. Never invent the sheet's state or claim an edit or scrolling from your own speech.
 Do not delegate for greetings, casual conversation, or a genuinely missing clarification. Ask one short question if the request is ambiguous.
 The server owns delegation and tools. Wait for its verified result. Speaking or interruption does not cancel an already admitted edit; ask the backend about corrections.
@@ -71,9 +71,11 @@ class LiveCalls:
             db.execute("UPDATE live_requests SET status='unconfirmed',detail='The app restarted before call finalization was confirmed. No session or edits were replayed.' WHERE status IN ('creating','connected','closing')")
 
     def status(self):
-        configured = bool(os.environ.get("OPENAI_API_KEY")) and self.agent.status()["available"]
+        agent = self.agent.status()
+        ready = agent.get("signed_in", False) if agent.get("backend") == "codex" else agent["available"]
+        configured = bool(os.environ.get("OPENAI_API_KEY")) and ready
         return {"model": MODEL, "available": configured,
-                "detail": "Start Live to connect GPT Live 1.1. Provider access is checked then; duration and agent usage are billed." if configured else "Live requires the server's OpenAI key and configured Constellation agent."}
+                "detail": "Start Live to connect GPT Live 1.1. Provider access is checked then; duration and agent usage are billed." if configured else "Live requires a separate server-side OpenAI API key and a ready arrangement agent. ChatGPT sign-in alone does not include GPT Live voice."}
 
     def _ensure_watchdog(self):
         if self.watchdog is None:
@@ -212,7 +214,7 @@ class LiveCalls:
                 call["status"] = "closing" if call.get("close_requested") else "connected"
                 if call["status"] == "closing":
                     call["close_at"] = time.monotonic()
-                call["detail"] = "Ending voice as requested during connection." if call.get("close_requested") else "Voice connected; Constellation handles arrangement work."
+                call["detail"] = "Ending voice as requested during connection." if call.get("close_requested") else "Voice connected; your arrangement agent handles edits."
                 self.persist(call)
                 self._record(call, "live.connected", {"status": call["status"], "detail": call["detail"]})
             receiver = threading.Thread(target=self._receive, args=(call, call["connection"], client), daemon=True)
@@ -222,7 +224,7 @@ class LiveCalls:
                 self._send(call, {"type": "session.close"})
             else:
                 self._send(call, {"type": "session.thinking.append", "delegation_id": None,
-                                  "content": "The user is in Vocal Split. The current sheet and selection are available to the Constellation backend; ask it for current arrangement facts."})
+                                  "content": "The user is in Vocal Split. The current sheet and selection are available to the arrangement backend; ask it for current arrangement facts."})
             return self.answer(call)
         except APIStatusError as exc:
             with self.lock:
@@ -473,7 +475,7 @@ class LiveCalls:
                                                            "song_id": self.store.read().get("song_id"), "revision": self.store.read()["revision"]})
                 phase = "complete"
             except Exception:
-                reply = "Constellation could not confirm this request. Inspect the saved lyric sheet before trying it again; no request was automatically replayed."
+                reply = "The arrangement agent could not confirm this request. Inspect the saved lyric sheet before trying it again; no request was automatically replayed."
                 phase = "failed"
                 self._record(call, "live.backend.error", {"delegation_id": delegation_id, "detail": reply})
         else:

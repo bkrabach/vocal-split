@@ -489,7 +489,7 @@
     $("use-import-draft").hidden = !previewUnresolved || !$("import-text").value.trim();
     $("send-chat").disabled = locked || !agentReady || liveActive || accountBusy || (agentBackend === "codex" && accountUncertain);
     $("chat-message").disabled = chatPending || liveActive;
-    $("microphone").disabled = liveActive || !recognition || (!listening && (locked || !agentReady));
+    $("microphone").disabled = liveActive || accountBusy || (agentBackend === "codex" && accountUncertain) || !recognition || (!listening && (locked || !agentReady));
     $("speak-replies").disabled = liveActive || !window.speechSynthesis;
     ["save-song", "duplicate-song", "delete-song", "auto-collapse", "mode-performance", "mode-assignment", "font-size", "scroll-speed"].forEach((id) => { $(id).disabled = locked; });
     $("merge-lines").disabled = locked || selected.size < 2;
@@ -951,7 +951,7 @@
     return message;
   }
   async function sendChat(message) {
-    if (!message.trim() || !state || busy || chatPending || !agentReady || liveActive) return false;
+    if (!message.trim() || !state || busy || chatPending || accountBusy || (agentBackend === "codex" && accountUncertain) || !agentReady || liveActive) return false;
     const focus = captureFocus();
     if (listening) { speechFailed = true; recognition.abort(); }
     chatPending = true;

@@ -1,7 +1,10 @@
 """Synthetic native sign-in handoff: no real OAuth, provider, browser or keyring."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
 import queue
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -30,6 +33,7 @@ class NativeLoginTests(fixtures.FixtureMixin, unittest.TestCase):
         opener.assert_not_called()
         login = agent.login()["login"]
         self.assertIs(login["browser_opened"], True)
+        self.assertEqual(login["browser_open_status"], "opened")
         opener.assert_called_once_with(login["auth_url"])
         self.assertEqual(agent.login("device")["login"], login)
         self.assertEqual(agent.account()["login"], login)
@@ -65,6 +69,7 @@ class NativeLoginTests(fixtures.FixtureMixin, unittest.TestCase):
                 agent, home = self.agent_with_opener(opener)
                 login = agent.login()["login"]
                 self.assertIs(login["browser_opened"], False)
+                self.assertEqual(login["browser_open_status"], "not_opened")
                 self.assertEqual(login["status"], "pending")
                 self.assertIn("auth_url", login)
                 self.assertEqual(agent.account()["login"], login)
@@ -180,31 +185,121 @@ class NativeLoginTests(fixtures.FixtureMixin, unittest.TestCase):
 
     def test_shutdown_during_dispatched_opener_does_not_revive_login_or_child(self):
         entered, release, closing = threading.Event(), threading.Event(), threading.Event()
+        workers = []
         def opener(url):
+            workers.append(threading.current_thread())
             entered.set()
-            return release.wait(3)
+            release.wait()
+            return True
         agent, home = self.agent_with_opener(opener)
         original_fail = agent._fail
         def fail(detail):
             original_fail(detail)
             if agent._closed:
                 closing.set()
-        with patch.object(agent, "_fail", side_effect=fail), ThreadPoolExecutor(max_workers=2) as pool:
+        with patch.object(agent, "_fail", side_effect=fail), \
+                patch.object(codex_agent, "AUTH_OPENER_TIMEOUT", .05), \
+                ThreadPoolExecutor(max_workers=2) as pool:
             signing_in = pool.submit(agent.login)
             try:
                 self.assertTrue(entered.wait(3))
                 stopping = pool.submit(agent.close)
                 self.assertTrue(closing.wait(3))
                 self.assertEqual(agent.status()["auth_phase"], "unknown")
+                snapshot = signing_in.result(timeout=1)
+                stopping.result(timeout=3)
+                self.assertFalse(release.is_set())
+                self.assertTrue(workers[0].is_alive())
+                self.assertTrue(workers[0].daemon)
+                self.assertIsNone(agent.process)
+                self.assert_reaped(home)
             finally:
                 release.set()
-            snapshot = signing_in.result(timeout=5)
-            stopping.result(timeout=5)
+                for worker in workers:
+                    worker.join(timeout=3)
         self.assertEqual(snapshot["login"]["status"], "unknown")
         self.assertNotIn("auth_url", snapshot["login"])
         self.assertNotIn("browser_opened", snapshot["login"])
         self.assertIsNone(agent.process)
         self.assert_reaped(home)
+
+    def test_blocked_opener_releases_account_controls_without_replay_or_late_updates(self):
+        entered, release = threading.Event(), threading.Event()
+        workers = []
+        def open_browser(url):
+            workers.append(threading.current_thread())
+            entered.set()
+            release.wait()
+            return True
+        opener = Mock(side_effect=open_browser)
+        agent, home = self.agent_with_opener(opener)
+        with patch.object(codex_agent, "AUTH_OPENER_TIMEOUT", .05), \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            signing_in = pool.submit(agent.login)
+            try:
+                self.assertTrue(entered.wait(3))
+                snapshot = signing_in.result(timeout=1)
+                login = snapshot["login"]
+                self.assertEqual(login["status"], "pending")
+                self.assertIs(login["browser_opened"], False)
+                self.assertEqual(login["browser_open_status"], "unknown")
+                self.assertIn("auth_url", login)
+                self.assertFalse(release.is_set())
+                self.assertTrue(workers[0].is_alive())
+                self.assertTrue(workers[0].daemon)
+                self.assertEqual(agent.account()["login"], login)
+                self.assertEqual(agent.login()["login"], login)
+                self.assertEqual(agent.status()["auth_phase"], "awaiting_browser")
+                opener.assert_called_once()
+                self.assertEqual(len(self.requests(home, "account/login/start")), 1)
+                cancelled = agent.cancel_login()
+                self.assertEqual(cancelled["login"]["status"], "cancelled")
+                self.assertNotIn("browser_open_status", cancelled["login"])
+                agent.close()
+                self.assertIsNone(agent.process)
+                self.assert_reaped(home)
+                self.assertFalse(release.is_set())
+            finally:
+                release.set()
+                for worker in workers:
+                    worker.join(timeout=3)
+        self.assertEqual(agent._snapshot()["login"]["status"], "cancelled")
+        self.assertNotIn("auth_url", agent._snapshot()["login"])
+        self.assertNotIn("browser_open_status", agent._snapshot()["login"])
+
+    def test_late_opener_cannot_mark_a_new_attempt_opened_even_with_reused_login_id(self):
+        entered, release = threading.Event(), threading.Event()
+        workers = []
+        def open_browser(url):
+            workers.append(threading.current_thread())
+            entered.set()
+            release.wait()
+            return True
+        opener = Mock(side_effect=open_browser)
+        agent, home = self.agent_with_opener(opener)
+        with patch.object(codex_agent, "AUTH_OPENER_TIMEOUT", .05):
+            try:
+                original = agent.login()["login"]
+                self.assertTrue(entered.is_set())
+                self.assertEqual(original["browser_open_status"], "unknown")
+                self.assertEqual(agent.cancel_login()["login"]["status"], "cancelled")
+                # The synthetic child deliberately reuses its login ID. Object
+                # identity, not just the wire ID, must fence a later handoff.
+                opener.side_effect = None
+                opener.return_value = False
+                current = agent.login("device")["login"]
+                self.assertEqual(current["method"], "device")
+                self.assertEqual(current["browser_open_status"], "not_opened")
+                self.assertIs(current["browser_opened"], False)
+                self.assertEqual(len(self.requests(home, "account/login/start")), 2)
+                self.assertEqual(opener.call_count, 2)
+            finally:
+                release.set()
+                for worker in workers:
+                    worker.join(timeout=3)
+        self.assertEqual(agent.account()["login"], current)
+        self.assertEqual(original["browser_open_status"], "unknown")
+        self.assertEqual(opener.call_count, 2)
 
     def test_closed_backend_never_opens(self):
         opener = Mock()
@@ -373,6 +468,42 @@ class NativeHTTPTests(fixtures.FixtureMixin, unittest.TestCase):
 
 
 class NativeLauncherTests(unittest.TestCase):
+    def test_unreleased_browser_worker_cannot_prevent_interpreter_exit(self):
+        # A separate interpreter proves this is a daemon, not an executor
+        # worker joined by Python shutdown. No browser or Codex process starts.
+        source = """
+import tempfile
+import threading
+from pathlib import Path
+from vocal_split.codex_agent import CodexAgent, AUTH_OPENER_TIMEOUT
+entered = threading.Event()
+never_release = threading.Event()
+def opener(url):
+    assert threading.current_thread().daemon
+    entered.set()
+    never_release.wait()
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    agent = CodexAgent(root / "unused", root / "home", root / "workspace",
+                       lambda *args: None, auth_opener=opener)
+    agent._start = lambda: None
+    agent._rpc = lambda *args: {"type": "chatgpt", "loginId": "synthetic",
+                               "authUrl": "https://auth.openai.com/oauth/authorize"}
+    assert AUTH_OPENER_TIMEOUT == 2
+    snapshot = agent.login()
+    assert entered.is_set()
+    assert snapshot["login"]["browser_open_status"] == "unknown"
+    assert not never_release.is_set()
+    agent.close()
+    assert agent.process is None
+print("bounded-login-and-exit")
+"""
+        result = subprocess.run([sys.executable, "-c", source],
+                                cwd=Path(__file__).resolve().parents[1],
+                                capture_output=True, text=True, timeout=6)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "bounded-login-and-exit")
+
     def test_native_opener_uses_system_browser_for_official_urls_only(self):
         with patch.object(desktop.webbrowser, "open", return_value=True) as opened:
             self.assertTrue(desktop.DesktopSession.open_auth("https://auth.openai.com/oauth/authorize"))

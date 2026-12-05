@@ -34,9 +34,10 @@ from .performance import browser_uuid
 VERSION = "0.174.0"
 RPC_TIMEOUT = 30
 TERM_TIMEOUT = 5
-# Covers cold initialization, serialized account RPCs and cleanup headroom.
-# An OS browser opener is external code, not a hard-deadline RPC; an HTTP
-# timeout still means "unknown", never permission to replay an account change.
+AUTH_OPENER_TIMEOUT = 2
+# Covers cold initialization, serialized account RPCs, browser handoff wait and
+# cleanup headroom. An HTTP timeout still means "unknown", never permission to
+# replay an account change.
 ACCOUNT_REQUEST_TIMEOUT_MS = 130_000
 MAX_LINE = 2_000_000
 SECURITY_BLOCK = ("ChatGPT sign-in is supported, but arrangement chat is disabled: the bundled Codex "
@@ -389,18 +390,46 @@ class CodexAgent:
             if (self._auth_opener is None or self._closed or self._login is not login
                     or self._login_id != login_id or login.get("status") != "pending"):
                 return
+            # This boolean means confirmed opened, not confirmed unopened.
+            # An unresponsive OS call may still open the browser later.
             login["browser_opened"] = False
+            login["browser_open_status"] = "opening"
+        result = Future()
+
+        def open_browser():
+            opened = False
+            try:
+                with self._state:
+                    active = (not self._closed and self._login is login
+                              and self._login_id == login_id and login.get("status") == "pending")
+                # Never hold _state across OS code. Check identity again before
+                # dispatch, but a dispatched OS call cannot be revoked.
+                if active:
+                    opened = bool(self._auth_opener(login["auth_url"]))
+            except Exception:
+                # No raw OS exception or URL enters status, logs or capture.
+                pass
+            # Worker completion is local only: a late result must not mutate
+            # this attempt, a later attempt, or terminal notification state.
+            result.set_result(opened)
+
+        # A stuck OS opener must not strand account controls, child cleanup or
+        # Python exit. Do not use an executor: its shutdown joins worker threads.
+        worker = threading.Thread(target=open_browser, name="VocalSplitAuthBrowser", daemon=True)
         try:
-            # Never hold _state across OS/browser code. An already dispatched
-            # opener may finish during shutdown; it cannot revive the login.
-            opened = bool(self._auth_opener(login["auth_url"]))
+            worker.start()
+            opened = result.result(timeout=AUTH_OPENER_TIMEOUT)
+            status = "opened" if opened else "not_opened"
+        except TimeoutError:
+            opened, status = False, "unknown"
         except Exception:
             # A browser failure is not an auth failure. Keep the validated
-            # manual handoff, without logging raw OS exceptions or the URL.
-            opened = False
+            # manual handoff even if the worker could not start.
+            opened, status = False, "not_opened"
         with self._state:
             if not self._closed and self._login is login and self._login_id == login_id:
                 login["browser_opened"] = opened
+                login["browser_open_status"] = status
 
     def _login_completed(self, success):
         self._login = {"status": "completed" if success else "failed", "method": self._login.get("method")}

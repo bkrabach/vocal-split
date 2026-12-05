@@ -441,6 +441,54 @@ async def check(server, first, second):
         await page.reload()
         await settled()
         await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "false")
+        await page.locator("#open-setup").tap()
+        await page.locator("#library-tab-songs").tap()
+        await page.locator("#new-song").tap()
+        await expect(page.locator("#setup-dialog")).not_to_be_visible()
+        await expect(page.locator("#import-dialog")).to_be_visible()
+        await expect(page.locator("#mode-assignment")).to_have_attribute("aria-pressed", "true")
+        await expect(page.locator("#import-new")).not_to_be_checked()
+        await settled()
+        assert server.store.library()["settings"]["mode"] == "assignment"
+        await page.locator("#close-import").tap()
+        await page.locator("#mode-performance").tap()
+        await settled()
+        # Delay a completed New song response and open a newer Library session.
+        # The late response must not switch mode or open Import over that session.
+        started, gate = asyncio.Event(), asyncio.Event()
+        await page.route("**/api/actions", delay)
+        await page.locator("#open-setup").tap()
+        await page.locator("#new-song").tap()
+        await asyncio.wait_for(started.wait(), 5)
+        await page.locator('[data-close="setup-dialog"]').tap()
+        await page.locator("#open-setup").tap()
+        gate.set()
+        await expect(page.locator("#new-song")).to_be_enabled()
+        await expect(page.locator("#setup-dialog")).to_be_visible()
+        await expect(page.locator("#import-dialog")).not_to_be_visible()
+        await expect(page.locator("#mode-performance")).to_have_attribute("aria-pressed", "true")
+        await page.unroute("**/api/actions", delay)
+        # A newer import draft likewise keeps its session, checkbox and mode.
+        # The busy UI prevents opening Import, so inject its input event to
+        # exercise the generation fence without bypassing a disabled button.
+        started, gate = asyncio.Event(), asyncio.Event()
+        await page.route("**/api/actions", delay)
+        await page.locator("#new-song").tap()
+        await asyncio.wait_for(started.wait(), 5)
+        await page.locator("#import-title").evaluate("""node => {
+          node.value = 'Newer original draft';
+          node.dispatchEvent(new Event('input', {bubbles:true}));
+          document.getElementById('import-new').checked = true;
+        }""")
+        gate.set()
+        await expect(page.locator("#confirm-import")).to_be_enabled()
+        await expect(page.locator("#import-dialog")).not_to_be_visible()
+        await expect(page.locator("#setup-dialog")).to_be_visible()
+        await expect(page.locator("#import-title")).to_have_value("Newer original draft")
+        await expect(page.locator("#import-new")).to_be_checked()
+        await expect(page.locator("#mode-performance")).to_have_attribute("aria-pressed", "true")
+        await page.unroute("**/api/actions", delay)
+        checks.append("New song opens Import in saved Assignment mode; delayed New song cannot override newer Library/import sessions or drafts")
         assert not errors, errors
         await browser.close()
     print(json.dumps({"result": "pass", "coverage": "real Chromium touch + temporary HTTP/SQLite; original synthetic lyrics only",

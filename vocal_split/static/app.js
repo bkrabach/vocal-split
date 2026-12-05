@@ -1710,12 +1710,15 @@
     if (event.key === "Escape" && !document.querySelector("dialog[open]") && !event.target.matches("input,textarea")) { selected.clear(); assignmentDraft = null; anchor = null; if (state) renderSelection(); }
   });
   $("new-song").addEventListener("click", async () => {
-    const generation = setupGeneration;
-    if (await action("new_song", {}) && generation === setupGeneration && $("setup-dialog").open) {
+    const generation = setupGeneration, draftSession = importSession;
+    if (await action("new_song", {}) && generation === setupGeneration && draftSession === importSession
+      && $("setup-dialog").open && !$("import-dialog").open) {
+      applyMode("assignment");
       $("setup-dialog").close();
       openImport($("open-setup"));
       $("import-new").checked = false;
       $("import-title").focus();
+      void saveSettings({ mode: "assignment" });
     }
   });
   $("search-form").addEventListener("submit", async (event) => {

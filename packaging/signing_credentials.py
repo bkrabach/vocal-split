@@ -137,10 +137,17 @@ def _load_state(root):
         _regular(keychain.lstat())
     # Check every entry before invoking security or deleting anything.
     for entry in keychain.parent.iterdir() if keychain.parent.exists() else ():
-        if entry.name not in {KEYCHAIN, "certificate.p12", "notary.p8"}:
+        if entry.name not in {KEYCHAIN, "certificate.p12", "notary.p8"} and not _keychain_sidecar(entry.name):
             raise BootstrapError("Refusing unknown files in signing directory.")
         _regular(entry.lstat())
     return keychain, original
+
+
+def _keychain_sidecar(name):
+    # securityd's atomic-save files are confined to this fresh private job
+    # directory. SQLite sidecars may also accompany the owned keychain.
+    return name in {KEYCHAIN + suffix for suffix in ("-wal", "-shm", "-journal")} or bool(
+        re.fullmatch(re.escape(KEYCHAIN) + r"\.sb-[0-9a-fA-F]{8}-[A-Za-z0-9]{6}", name))
 
 
 def cleanup(env=None):
@@ -168,8 +175,11 @@ def cleanup(env=None):
             try:
                 _run(["security", "list-keychains", "-d", "user", "-s", *original], env)
             finally:
-                for name in ("certificate.p12", "notary.p8"):
-                    (keychain.parent / name).unlink(missing_ok=True)
+                if keychain.parent.exists():
+                    for entry in keychain.parent.iterdir():
+                        if entry.name in {"certificate.p12", "notary.p8"} or _keychain_sidecar(entry.name):
+                            _regular(entry.lstat())
+                            entry.unlink()
         if keychain.parent.exists():
             keychain.parent.rmdir()  # Never recursively remove unknown files.
         (root / STATE).unlink()

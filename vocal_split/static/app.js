@@ -544,7 +544,7 @@
     $("add-break").disabled = locked || !state?.sections.length;
     $("save-break").disabled = locked;
     $("extend-break").disabled = locked || !breakHold || breakHold.seconds >= 1800;
-    document.querySelectorAll("[data-add-break-section], .touch-stepper button, #font-full-range, #speed-full-range").forEach((node) => { node.disabled = locked; });
+    document.querySelectorAll("[data-add-break-section], .touch-stepper button, #speed-controls button, #font-full-range, #speed-full-range").forEach((node) => { node.disabled = locked; });
     $("save-line").disabled = locked;
     $("confirm-split").disabled = locked || !splitDraft?.offsets.length;
     $("split-position").disabled = locked || !splitDraft?.offsets.length;
@@ -570,7 +570,7 @@
     return tag;
   }
   function openDialog(id, opener = document.activeElement) {
-    if (!["font-dialog", "speed-dialog"].includes(id)) pauseScroll();
+    if (id !== "speed-dialog") pauseScroll();
     if ($(id).open) return;
     if (id === "setup-dialog") setupGeneration += 1;
     dialogOpeners.set(id, opener);
@@ -1073,7 +1073,9 @@
   }
   async function accountApi(path, body) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20000);
+    // A cold official runtime needs initialization followed by an account RPC.
+    // Leave room for both bounded operations and cleanup, not just one RPC.
+    const timer = setTimeout(() => controller.abort(), 130000);
     try {
       return await api(path, { signal: controller.signal, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
     } finally { clearTimeout(timer); }
@@ -1087,18 +1089,23 @@
     $("chatgpt-pending").hidden = true;
   }
   function renderAccount(value) {
+    const wasSignedIn = Boolean(account?.signed_in);
     account = value;
-    accountUncertain = false;
-    agentReady = value.chat_available === true && Boolean(value.signed_in);
+    const loginStatus = value.login?.status || "idle";
+    accountUncertain = loginStatus === "unknown";
+    agentReady = !accountUncertain && value.chat_available === true && Boolean(value.signed_in);
     if (!agentReady) stopSpeechForAccount();
-    const pending = value.login?.status === "pending";
+    const pending = loginStatus === "pending";
     clearAccountLink();
     if (pending) {
       try {
         const url = new URL(value.login.auth_url);
-        if (url.protocol !== "https:" || !["auth.openai.com", "chatgpt.com"].includes(url.hostname)
-          || url.username || url.password || (url.port && url.port !== "443")) throw new Error("Untrusted sign-in URL");
+        if (typeof value.login.auth_url !== "string" || value.login.auth_url.length > 16000
+          || /[\s\\\u0000-\u001f\u007f-\uffff]/.test(value.login.auth_url)
+          || url.protocol !== "https:" || !["auth.openai.com", "chatgpt.com"].includes(url.hostname)
+          || url.username || url.password || url.hash || (url.port && url.port !== "443")) throw new Error("Untrusted sign-in URL");
         $("chatgpt-auth-link").href = url.href;
+        $("chatgpt-auth-link").textContent = value.login.browser_opened === true ? "Reopen sign-in page ↗" : "Open sign-in page ↗";
         $("chatgpt-auth-link").hidden = false;
         $("chatgpt-pending").hidden = false;
         if (value.login.method === "device" && typeof value.login.user_code === "string") {
@@ -1113,8 +1120,21 @@
       }
     }
     const signedIn = value.signed_in ? `Signed in with ChatGPT${value.plan ? ` (${String(value.plan).slice(0, 40)})` : ""}. ${agentReady ? "Ready for your next message." : "Agent chat is disabled in this build. Manual arranging still works."}` : "";
-    $("account-status").textContent = signedIn || (pending ? "Waiting for you to finish sign-in in your browser…" : value.detail || "Not signed in. Manual arrangement works without an agent.");
-    $("agent-status").textContent = value.detail || signedIn || "Sign in to use the arrangement agent.";
+    const terminal = {
+      failed: "ChatGPT sign-in did not complete. You can try again or use a code instead.",
+      cancelled: "Sign-in cancelled. You can sign in again when ready.",
+      unknown: "Sign-in could not be confirmed. Use Check sign-in before starting another attempt.",
+    };
+    const waiting = value.login?.browser_open_status === "unknown"
+      ? "Browser opening was not confirmed; it may still open later. Use the sign-in link below if needed. Keep the Vocal Split launcher open."
+      : value.login?.method === "device"
+      ? "Enter the code on OpenAI’s page, then return here. Keep the Vocal Split launcher open."
+      : value.login?.browser_opened === true
+        ? "Finish sign-in in the browser that opened, then return here. Keep the Vocal Split launcher open."
+        : "Open the sign-in page below to continue. Keep the Vocal Split launcher open.";
+    $("account-status").textContent = pending ? waiting : terminal[loginStatus] || signedIn
+      || (wasSignedIn ? "Signed out. Manual arranging is ready." : "Not signed in. Sign-in is optional for manual arranging.");
+    $("agent-status").textContent = agentReady ? "ChatGPT connected." : "Manual arranging is ready. ChatGPT agent chat is disabled in this build.";
     updateControls();
     scheduleAccountPoll();
   }
@@ -1319,7 +1339,6 @@
     } finally { extendContext = null; reconcileBreakHold(); updateControls(); }
   });
   [["font", "font-size", 2], ["speed", "scroll-speed", 1]].forEach(([kind, id, step]) => {
-    $(`${kind}-control`).addEventListener("click", (event) => openDialog(`${kind}-dialog`, event.currentTarget));
     $(`${kind}-full-range`).addEventListener("change", () => {
       if (!$(`${kind}-full-range`).checked && settings[id.replace("-", "_")] > (kind === "font" ? 48 : 60)) {
         $(`${kind}-full-range`).checked = true;
@@ -1335,6 +1354,15 @@
         $(id).dispatchEvent(new Event("change", { bubbles: true }));
       });
     });
+  });
+  $("speed-control").addEventListener("click", (event) => {
+    openDialog("speed-dialog", event.currentTarget);
+    $("speed-control").setAttribute("aria-expanded", "true");
+  });
+  $("speed-dialog").addEventListener("close", () => {
+    $("speed-control").setAttribute("aria-expanded", "false");
+    if ($("speed-inline-host").contains($("speed-controls"))) $("scroll-speed").focus({ preventScroll: true });
+    else if ($("speed-control").getClientRects().length) $("speed-control").focus({ preventScroll: true });
   });
   $("shared-alignment").addEventListener("change", () => { void saveSettings({ shared_alignment: $("shared-alignment").value }); });
   ["font-size", "scroll-speed"].forEach((id) => {
@@ -1934,7 +1962,8 @@
     chatBubble,
     setLiveActive: (value) => {
       liveActive = Boolean(value);
-      $("open-assistant").textContent = liveActive ? "Live" : "Chat";
+      $("open-assistant").classList.toggle("live-active", liveActive);
+      $("open-assistant").setAttribute("aria-label", liveActive ? "Live active / Chat" : "Chat / Live");
       $("open-assistant").title = liveActive ? "Live active / Chat" : "Chat / Live";
       if (liveActive && recognition) { speechFailed = true; recognition.abort(); }
       if (liveActive) window.speechSynthesis?.cancel();
@@ -1948,6 +1977,38 @@
     const compactStage = matchMedia("(max-width:700px)");
     stageMore.open = !compactStage.matches;
     compactStage.addEventListener("change", () => { stageMore.open = !compactStage.matches; });
+    // One input and one set of listeners retain the song/revision gesture fence
+    // across rotation. Never clone controls or commit a value during relocation.
+    const inlineSpeed = matchMedia("(min-width:768px)");
+    const controls = $("speed-controls");
+    let hiddenSpeedFocus = null;
+    let placingSpeed = false;
+    controls.addEventListener("focusout", (event) => {
+      // CSS can hide the inline slot before the media-query listener runs.
+      if (!placingSpeed && !event.relatedTarget && !inlineSpeed.matches && $("speed-inline-host").contains(controls)) hiddenSpeedFocus = event.target;
+    });
+    $("speed-control").addEventListener("focusout", (event) => {
+      if (!placingSpeed && !event.relatedTarget && inlineSpeed.matches) hiddenSpeedFocus = event.target;
+    });
+    const placeSpeed = () => {
+      const active = document.activeElement;
+      const focus = controls.contains(active) || active === $("speed-control") ? active : hiddenSpeedFocus;
+      const focused = controls.contains(focus);
+      const triggerFocused = focus === $("speed-control");
+      const closing = inlineSpeed.matches && $("speed-dialog").open;
+      // Moving/focusing nodes also emits focusout. Those restoration events
+      // must never seed the next resize with the old, now-hidden trigger.
+      placingSpeed = true;
+      try {
+        (inlineSpeed.matches ? $("speed-inline-host") : $("speed-dialog-host")).append(controls);
+        if (closing) $("speed-dialog").close();
+        if (triggerFocused && inlineSpeed.matches) $("scroll-speed").focus({ preventScroll: true });
+        else if (focused && inlineSpeed.matches) focus.focus({ preventScroll: true });
+        else if (focused) (compactStage.matches ? stageMore.querySelector("summary") : $("speed-control")).focus({ preventScroll: true });
+      } finally { hiddenSpeedFocus = null; placingSpeed = false; }
+    };
+    placeSpeed();
+    inlineSpeed.addEventListener("change", placeSpeed);
     const measureChrome = () => {
       document.documentElement.style.setProperty("--header-height", `${header.getBoundingClientRect().height}px`);
       document.documentElement.style.setProperty("--chrome-height", `${header.getBoundingClientRect().height}px`);

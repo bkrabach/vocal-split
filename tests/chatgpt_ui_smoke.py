@@ -27,6 +27,7 @@ class Fixture(LibraryFixture):
         self.fail_next_account = False
         self.lose_next_login_response = False
         self.stall_next_login = False
+        self.browser_opened = False  # explicit native-opener result fixture
         self.stalled_login = asyncio.Event()
         self.release_login = asyncio.Event()
         self.songs["song1"]["vocalists"] = [{"id": "a", "name": "Singer 1", "color": "#b8cd91"},
@@ -50,7 +51,8 @@ class Fixture(LibraryFixture):
             elif path == "/api/agent/login":
                 method = request.post_data_json["method"]
                 self.account["login"] = {"status": "pending", "method": method,
-                    "auth_url": "https://untrusted.invalid/login" if self.untrusted_link else "https://auth.openai.com/device"}
+                    "auth_url": "https://untrusted.invalid/login" if self.untrusted_link else "https://auth.openai.com/device",
+                    "browser_opened": self.browser_opened}
                 if method == "device":
                     self.account["login"]["user_code"] = "TEST-ONLY"
                 if self.lose_next_login_response:
@@ -109,11 +111,31 @@ async def check(browser, width, screenshots):
         await expect(page.locator("#chatgpt-cancel")).to_be_visible()
         await expect(page.locator("#send-chat")).to_be_disabled()
         assert fixture.requests[-1] == ("POST", "/api/agent/login", {"method": "browser"})
+        await expect(page.locator("#account-status")).to_contain_text("Open the sign-in page")
+        await expect(page.locator("#chatgpt-auth-link")).to_have_text("Open sign-in page ↗")
         if screenshots:
             await page.screenshot(path=str(screenshots / f"chatgpt-{width}-pending.png"))
         await page.locator("#chatgpt-cancel").tap()
         await expect(page.locator("#chatgpt-auth-link")).not_to_be_visible()
+        await expect(page.locator("#account-status")).to_contain_text("Sign-in cancelled")
         await expect(page.locator("#chatgpt-login")).to_be_enabled()
+        fixture.browser_opened = True
+        await page.locator("#chatgpt-login").tap()
+        await expect(page.locator("#account-status")).to_contain_text("browser that opened")
+        await expect(page.locator("#chatgpt-auth-link")).to_have_text("Reopen sign-in page ↗")
+        fixture.account["login"] = {"status": "failed", "error": "RAW-ERROR-CANARY?token=synthetic"}
+        await page.locator("#chatgpt-refresh").tap()
+        await expect(page.locator("#account-status")).to_contain_text("sign-in did not complete")
+        await expect(page.locator("#chatgpt-auth-link")).not_to_have_attribute("href")
+        assert "RAW-ERROR-CANARY" not in await page.locator("body").inner_text()
+        await expect(page.locator("#chatgpt-login")).to_be_enabled()
+        fixture.account["login"] = {"status": "pending", "method": "browser",
+                                    "auth_url": "https://auth.openai.com/device",
+                                    "browser_opened": False, "browser_open_status": "unknown"}
+        await page.locator("#chatgpt-refresh").tap()
+        await expect(page.locator("#account-status")).to_contain_text("may still open later")
+        await expect(page.locator("#chatgpt-auth-link")).to_have_attribute("href", "https://auth.openai.com/device")
+        await page.locator("#chatgpt-cancel").tap()
         await page.locator("#chatgpt-alternative summary").tap()
         await page.locator("#chatgpt-device").tap()
         await expect(page.locator("#chatgpt-code")).to_have_text("TEST-ONLY")
@@ -188,7 +210,12 @@ async def check(browser, width, screenshots):
         fixture.stall_next_login = True
         await page.locator("#chatgpt-login").tap()
         await fixture.stalled_login.wait()
+        # A cold runtime may initialize before it starts account login. The UI
+        # must not abandon that accepted operation at the old 20-second limit.
         await page.clock.run_for(21000)
+        await expect(page.locator("#chatgpt-login")).to_be_disabled()
+        await expect(page.locator("#account-status")).to_contain_text("Contacting")
+        await page.clock.run_for(110000)
         await expect(page.locator("#account-status")).to_contain_text("could not be confirmed")
         await expect(page.locator("#chatgpt-refresh")).to_be_enabled()
         posts = len([r for r in fixture.requests if r[0] == "POST"])

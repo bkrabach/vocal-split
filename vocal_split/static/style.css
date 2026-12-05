@@ -149,3 +149,30 @@ body:not(.performance) #scroll-toggle,body:not(.performance) #font-control,body:
   .hold-actions>button{font-size:.78rem;padding:8px}
 }
 @media print{.break-hold,#scroll-status{display:none!important}.break-marker{break-inside:avoid}.break-marker .line-text{font-size:12pt!important}}
+/* A single speed control moves between this inline slot and the phone dialog. */
+.toolbar-icon{display:grid;place-items:center;position:relative;width:44px;height:44px;padding:9px!important}
+.toolbar-icon svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.toolbar-icon.live-active::after{content:"";position:absolute;right:4px;top:4px;width:8px;height:8px;border-radius:50%;background:var(--green);border:1px solid var(--paper)}
+#speed-inline-host{display:none}
+#speed-controls{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;gap:8px}
+#speed-controls .speed-label{grid-column:1/-1;text-align:center}
+.speed-label output{display:block;font-size:2rem;font-variant-numeric:tabular-nums}
+#scroll-speed{width:100%;min-width:0;min-height:44px;margin:0;touch-action:pan-y}
+#speed-controls .speed-range-toggle,#speed-controls .fine-print{grid-column:1/-1}
+.speed-range-toggle{white-space:nowrap}
+.range-compact{display:none}
+#font-settings input[type=range]{display:block;width:100%;min-height:60px;margin:12px 0;touch-action:pan-y}
+@media(min-width:768px){
+  #speed-control{display:none}
+  #speed-inline-host{display:block;flex:1;min-width:260px}
+  #speed-inline-host #speed-controls{grid-template-columns:34px 44px minmax(110px,1fr) 44px 48px;gap:4px}
+  #speed-inline-host .speed-label{grid-column:auto;font-size:.65rem;line-height:1.2;text-align:left}
+  #speed-inline-host .speed-label output{font-size:1rem}
+  #speed-inline-host .speed-range-toggle{grid-column:auto;gap:3px;font-size:.65rem;margin:0}
+  #speed-inline-host .range-long,#speed-inline-host .fine-print{display:none}
+  #speed-inline-host .range-compact{display:inline}
+  #speed-controls button{padding:7px}
+  .set-navigation{flex:0 1 160px;margin-left:auto}
+}
+@media(min-width:768px) and (max-width:999px){#set-position{display:none}.set-navigation{flex:0 0 91px}}
+body:not(.performance) #speed-inline-host{display:none}

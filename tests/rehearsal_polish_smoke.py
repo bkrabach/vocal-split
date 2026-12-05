@@ -116,15 +116,22 @@ async def set_input(page, selector, value):
 async def speed(page, value):
     if await page.locator("#mode-performance").get_attribute("aria-pressed") != "true":
         await mode(page, "performance")
-    await page.locator("#speed-control").tap()
-    await expect(page.locator("#speed-dialog")).to_be_visible()
+    narrow = page.viewport_size["width"] < 768
+    if narrow:
+        if not await page.locator("#speed-control").is_visible():
+            await page.locator("#stage-more > summary").tap()
+        await page.locator("#speed-control").tap()
+        await expect(page.locator("#speed-dialog")).to_be_visible()
+    else:
+        await expect(page.locator("#speed-inline-host #scroll-speed")).to_be_visible()
     if value > 60:
         await page.locator("#speed-full-range").check()
     document, request = await ui_action(
         page, "update_settings", lambda: set_input(page, "#scroll-speed", value))
     assert request["args"] == {"scroll_speed": value}, request
     assert document["scroll_speed"] == value, document["scroll_speed"]
-    await page.locator('[data-close="speed-dialog"]').tap()
+    if narrow:
+        await page.locator('[data-close="speed-dialog"]').tap()
 
 
 async def current_song_options(page):

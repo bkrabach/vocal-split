@@ -43,7 +43,7 @@ class AppServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, data, runtime, agent_home, public_origin=None, *,
-                 agent_backend="constellation", codex_binary=None, codex_home=None):
+                 agent_backend="constellation", codex_binary=None, codex_home=None, auth_opener=None):
         if agent_backend not in ("constellation", "codex"):
             raise Invalid("Unknown agent backend.")
         self.data = Path(data).resolve()
@@ -71,7 +71,7 @@ class AppServer(ThreadingHTTPServer):
             from .codex_agent import CodexAgent
             self.agent = CodexAgent(codex_binary or Path(__file__).parent / "vendor" / ("codex.exe" if os.name == "nt" else "codex"),
                                     codex_home or self.data / "codex", self.data / "agent-workspace",
-                                    self.execute_agent_tool, capture=self.capture)
+                                    self.execute_agent_tool, capture=self.capture, auth_opener=auth_opener)
         else:
             self.agent = Agent(runtime, agent_home, self.data / "agent-workspace", f"http://127.0.0.1:{port}/mcp", self.mcp_token,
                                capture=self.capture)

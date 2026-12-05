@@ -1,6 +1,6 @@
 ; Per-user install, no administrator elevation, unsigned development build.
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.2.2"
 #endif
 #ifndef SourceDir
   #error SourceDir must name the verified PyInstaller output

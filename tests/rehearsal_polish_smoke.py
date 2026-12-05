@@ -114,6 +114,8 @@ async def set_input(page, selector, value):
 
 
 async def speed(page, value):
+    if await page.locator("#mode-performance").get_attribute("aria-pressed") != "true":
+        await mode(page, "performance")
     await page.locator("#speed-control").tap()
     await expect(page.locator("#speed-dialog")).to_be_visible()
     if value > 60:

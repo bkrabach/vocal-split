@@ -175,7 +175,9 @@ async def check(server, first, second):
         await settled()
         assert await page.locator(".sheet-guidance").count() == 0
         assert "Tap adjacent lines" not in await page.locator("body").inner_text()
-        line_id = server.store.read()["sections"][0]["lines"][4]["id"]
+        # Put the marker well down the song: font-size changes then cause real
+        # Chromium scroll anchoring, unlike a marker near the document top.
+        line_id = server.store.read()["sections"][0]["lines"][24]["id"]
         await page.locator(f'[data-add-break-after="{line_id}"]').tap()
         await expect(page.locator("#break-auto-resume")).not_to_be_checked()
         await page.locator("#break-seconds").fill("1")
@@ -210,6 +212,26 @@ async def check(server, first, second):
         marker = await page.locator(".break-marker").bounding_box()
         next_line = await page.locator(".break-marker + .lyric-entry").bounding_box()
         assert marker["y"] > 120 and next_line["y"] + next_line["height"] < 1024
+        # A tiny recent user gesture must not misclassify the following Font+
+        # layout movement as continued seeking.
+        await page.mouse.move(380, 700)
+        await page.mouse.wheel(0, 1)
+        await page.locator("#font-control").tap()
+        await page.locator("#font-increase").tap()
+        await settled()
+        await page.locator('[data-close="font-dialog"]').tap()
+        await wait_frames(300)
+        resized_y = await page.evaluate("window.scrollY")
+        resized_marker = await page.locator(".break-marker").bounding_box()
+        assert abs(resized_y - before) > 24, (before, resized_y)  # Actual layout anchoring occurred.
+        assert 120 < resized_marker["y"] < 260, (marker, resized_marker)
+        await expect(page.locator("#break-hold")).to_be_visible()
+        await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "true")
+        await wait_frames(1200)
+        assert abs(await page.evaluate("window.scrollY") - resized_y) < 2
+        await expect(page.locator("#break-hold")).to_be_visible()
+        before = resized_y
+        checks.append("Real Chromium after 25 lines: Font+ anchors scrollY by >24px but keeps the manual hold and visible marker, even after a small recent wheel gesture; no resume without Continue")
         await page.locator("#extend-break").tap()
         await settled()
         assert next(line for line in server.store.read()["sections"][0]["lines"] if "break_seconds" in line)["break_seconds"] == 11
@@ -249,12 +271,51 @@ async def check(server, first, second):
         await settled()
         await wait_frames(1300)
         await expect(page.locator("#break-hold")).to_be_visible()
-        await page.evaluate("window.scrollBy(0, 180)")
+        await page.mouse.move(380, 25)  # Wheel over pinned chrome still scrolls the sheet.
+        await page.mouse.wheel(0, 180)
         await expect(page.locator("#break-hold")).not_to_be_visible()
         await wait_frames(200)
         await expect(page.locator("#break-hold")).not_to_be_visible()
         await page.locator("#scroll-toggle").tap()
         checks.append("Pause freezes auto hold; +10 extends active auto hold after save; seek cancels once without retrigger")
+        await set_hold(1, False)
+        await page.locator("#scroll-top").tap()
+        await page.locator(".break-marker").evaluate("""node => {
+          window.scrollTo(0, window.scrollY + node.getBoundingClientRect().top - 700);
+        }""")
+        await page.locator("#scroll-toggle").tap()
+        await expect(page.locator("#break-hold")).not_to_be_visible()
+        await page.mouse.move(380, 25)
+        await page.mouse.wheel(0, 589)
+        await page.wait_for_function("""() => {
+          const r=document.querySelector('.break-marker').getBoundingClientRect();
+          const top=document.querySelector('.app-header').getBoundingClientRect().bottom;
+          return r.top>top && r.top<top+120;
+        }""")
+        skipped_y = await page.evaluate("window.scrollY")
+        await wait_frames(500)
+        await expect(page.locator("#break-hold")).not_to_be_visible()
+        await page.wait_for_function("y => window.scrollY > y + 3", arg=skipped_y)
+        await page.locator("#scroll-toggle").tap()
+        checks.append("Trusted wheel over pinned chrome clears an old hold and passes an unseen visible marker across the guide without a retroactive hold")
+        await page.locator("#scroll-top").tap()
+        await page.locator(".break-marker").evaluate("""node => {
+          window.scrollTo(0, window.scrollY + node.getBoundingClientRect().top - 1000);
+        }""")
+        await page.locator("#scroll-toggle").tap()
+        await page.locator("#scroll-toggle").focus()
+        await page.keyboard.press("PageDown")
+        await page.wait_for_function("""() => {
+          const r=document.querySelector('.break-marker').getBoundingClientRect();
+          const top=document.querySelector('.app-header').getBoundingClientRect().bottom;
+          return r.top>top && r.top<top+120;
+        }""")
+        skipped_y = await page.evaluate("window.scrollY")
+        await wait_frames(500)
+        await expect(page.locator("#break-hold")).not_to_be_visible()
+        await page.wait_for_function("y => window.scrollY > y + 3", arg=skipped_y)
+        await page.locator("#scroll-toggle").tap()
+        checks.append("PageDown with Start/Pause button focused crosses the guide while marker remains visible; no retroactive hold")
         # Controlled RAF advances small monotonic frames, never a huge stalled-frame
         # jump. This distinguishes adding remaining time from restarting a hold.
         await set_hold(5, True)
@@ -344,6 +405,39 @@ async def check(server, first, second):
         await page.locator("#open-setup").tap()
         await page.locator("#library-tab-songs").tap()
         await page.screenshot(path="/tmp/vocal-library-ipad.png", full_page=False)
+        await page.locator('[data-close="setup-dialog"]').tap()
+        # Keep the browser's cached [A,B] list while only state receives a newer
+        # server [B,A] revision. Use must send the cached revision, not state.rev.
+        created = act("create_setlist", {"name": "Revision race set", "song_ids": [first, second]})
+        race_list = next(item for item in server.store.library()["setlists"] if item["name"] == "Revision race set")
+        third = act("new_song", {"title": "Synthetic C"})["song_id"]
+        await accept(server.store.read())
+        await page.locator("#open-setup").tap()
+        await page.locator("#library-tab-setlists").tap()
+        await expect(page.locator(f'[data-use-setlist="{race_list["id"]}"]')).to_be_visible()
+        cached_revision = server.store.read()["revision"]
+        latest = act("update_setlist", {"id": race_list["id"], "song_ids": [second, first]})
+        await accept(latest)  # State-only poll equivalent; library remains cached.
+        sent_revisions = []
+
+        async def record_action(route):
+            sent_revisions.append(route.request.post_data_json["expected_revision"])
+            await route.continue_()
+
+        await page.route("**/api/actions", record_action)
+        await page.locator(f'[data-use-setlist="{race_list["id"]}"]').tap()
+        await expect(page.locator("#notice")).to_contain_text("changed elsewhere")
+        await expect(page.locator("#setup-dialog")).to_be_visible()
+        await expect(page.locator("#mode-performance")).to_be_enabled()
+        assert server.store.read()["song_id"] == third
+        assert sent_revisions == [cached_revision], sent_revisions
+        # Conflict refreshed the library, but did not automatically retry.
+        await page.locator(f'[data-use-setlist="{race_list["id"]}"]').tap()
+        await expect(page.locator("#setup-dialog")).not_to_be_visible()
+        assert server.store.read()["song_id"] == second
+        assert len(sent_revisions) == 2
+        await page.unroute("**/api/actions", record_action)
+        checks.append("Real HTTP/SQLite stale [A,B] list vs state-only [B,A] update: Use conflicts at cached revision, stays open on C, explicit second tap opens B")
         await page.reload()
         await settled()
         await expect(page.locator("#scroll-toggle")).to_have_attribute("aria-pressed", "false")

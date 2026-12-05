@@ -54,6 +54,7 @@
   let scrollPosition = 0;
   let lastWrittenScroll = 0;
   let manualScrollUntil = 0;
+  let manualSeekUntil = 0;
   const scrollTouches = new Set();
   let wakeLock = null;
   let editLineId = null;
@@ -299,6 +300,7 @@
     if (!state.vocalists.length) $("singers").append(el("p", "muted", "Add your first voice below."));
   }
   function renderSections() {
+    if (breakHold) manualSeekUntil = 0; // rerender anchoring is not a user seek
     $("sections").replaceChildren();
     let number = 0;
     state.sections.forEach((section) => {
@@ -595,6 +597,7 @@
     $("scroll-speed").value = settings.scroll_speed;
     $("scroll-speed-value").value = settings.scroll_speed;
     syncStageControls();
+    if (breakHold) manualSeekUntil = 0;
     document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
     applyMode(value.mode || mode);
     if (state && previousAlignment !== settings.shared_alignment) preserveFocus(renderSections);
@@ -624,6 +627,7 @@
     scrolling = false;
     scrollTouches.clear();
     manualScrollUntil = 0;
+    manualSeekUntil = 0;
     cancelAnimationFrame(scrollFrame);
     scrollFrame = null;
     previousFrame = null;
@@ -687,6 +691,7 @@
       return;
     }
     scrolling = true;
+    manualSeekUntil = 0;
     previousFrame = null;
     scrollPosition = window.scrollY;
     lastWrittenScroll = window.scrollY;
@@ -737,10 +742,19 @@
       $("scroll-status").textContent = "Scroll hold edited; paused. Start scrolling to use the updated hold, or Continue scrolling to skip it.";
     }
   }
-  function encounterBreak() {
+  function breakGuide() {
     const top = document.querySelector(".app-header").getBoundingClientRect().bottom;
     // Hold early, leaving the following lyrics below the marker in view.
-    const guide = top + Math.min(120, (innerHeight - top) * 0.22);
+    return { top, guide: top + Math.min(120, (innerHeight - top) * 0.22) };
+  }
+  function consumeManuallyPassedBreaks() {
+    const { guide } = breakGuide();
+    for (const marker of document.querySelectorAll(".break-marker")) {
+      if (marker.getBoundingClientRect().top <= guide) encounteredBreaks.add(marker.dataset.breakId);
+    }
+  }
+  function encounterBreak() {
+    const { top, guide } = breakGuide();
     for (const marker of document.querySelectorAll(".break-marker")) {
       const id = marker.dataset.breakId;
       if (encounteredBreaks.has(id)) continue;
@@ -848,8 +862,9 @@
     const list = library?.setlists.find((item) => item.id === id);
     if (!list || busy || chatPending) return;
     const generation = setupGeneration;
+    const revision = library.revision;
     if (!list.song_ids.includes(state?.song_id) && list.song_ids.length
-      && !await action("open_song", { id: list.song_ids[0] })) return;
+      && !await action("open_song", { id: list.song_ids[0] }, revision)) return;
     rememberSetlist(id);
     if (generation === setupGeneration && $("setup-dialog").open) {
       $("setup-dialog").close();
@@ -1329,7 +1344,10 @@
       settings[key] = Number($(id).value);
       $(`${id}-value`).value = $(id).value;
       syncStageControls();
-      if (id === "font-size") document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
+      if (id === "font-size") {
+        if (breakHold) manualSeekUntil = 0;
+        document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
+      }
     });
     $(id).addEventListener("change", async () => {
       if (id !== "scroll-speed") { void saveSettings({ [key]: settings[key] }); return; }
@@ -1347,24 +1365,50 @@
     });
   });
   function manualScroll() { if (scrolling) manualScrollUntil = performance.now() + 140; }
-  document.addEventListener("wheel", manualScroll, { passive: true });
-  document.addEventListener("touchstart", (event) => {
-    if (event.target.closest(".app-header,.break-hold,dialog")) return;
-    for (const touch of event.changedTouches || []) scrollTouches.add(touch.identifier);
+  function armManualSeek() {
+    // A scroll event alone is not user intent: font changes and document
+    // rerenders can make the browser anchor the same visible line at a new Y.
+    manualSeekUntil = performance.now() + 600;
     manualScroll();
+  }
+  function outsideSheet(event) { return event.target.closest(".app-header,.break-hold,dialog"); }
+  document.addEventListener("wheel", (event) => {
+    // Wheel input over pinned stage controls still scrolls the document.
+    if (event.isTrusted && !event.target.closest("dialog")) armManualSeek();
+  }, { passive: true });
+  document.addEventListener("pointerdown", (event) => {
+    if (event.isTrusted && !outsideSheet(event)) armManualSeek();
+  }, { passive: true });
+  document.addEventListener("touchstart", (event) => {
+    if (!event.isTrusted || outsideSheet(event)) return;
+    for (const touch of event.changedTouches || []) scrollTouches.add(touch.identifier);
+    armManualSeek();
   }, { passive: true });
   ["touchend", "touchcancel"].forEach((type) => document.addEventListener(type, (event) => {
+    const tracked = [...event.changedTouches || []].some((touch) => scrollTouches.has(touch.identifier));
     for (const touch of event.changedTouches || []) scrollTouches.delete(touch.identifier);
-    manualScroll();
+    if (tracked) armManualSeek();
   }, { passive: true }));
   window.addEventListener("scroll", () => {
-    // Seeking away dismisses the old hold once, including while paused.
-    if (breakHold && Math.abs(window.scrollY - breakHold.y) > 24) clearBreakHold();
-    if (scrolling && Math.abs(window.scrollY - lastWrittenScroll) > 1) manualScroll();
+    if (Math.abs(window.scrollY - lastWrittenScroll) <= 1) return;
+    const seeking = scrollTouches.size || performance.now() < manualSeekUntil;
+    if (seeking) {
+      // A manual crossing chooses a new reading position, even if the marker
+      // remains visible above the guide. Do not hold retroactively afterward.
+      consumeManuallyPassedBreaks();
+      if (breakHold && Math.abs(window.scrollY - breakHold.y) > 24) clearBreakHold();
+      manualSeekUntil = performance.now() + 600; // include touch/wheel momentum
+    } else if (breakHold) {
+      // Layout anchoring keeps the hold and its exact remaining/manual state.
+      breakHold.y = window.scrollY;
+    }
+    manualScroll();
   }, { passive: true });
   document.addEventListener("keydown", (event) => {
-    if (scrolling && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)
-      && !event.target.matches("input,textarea,select,button")) manualScroll();
+    if (event.isTrusted && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)
+      && !event.target.closest("dialog")
+      && !event.target.matches("input,textarea,select")
+      && !(event.key === " " && event.target.closest("button,summary"))) armManualSeek();
   });
   window.addEventListener("resize", () => {
     // Browser chrome may resize the viewport during an iPad swipe. Keep

@@ -73,7 +73,10 @@ class SessionTests(unittest.TestCase):
                 descriptor = receipt.read_bytes().decode("utf-16-le").lstrip("\ufeff")
                 self.assertIn("D:P", descriptor)
                 self.assertEqual(descriptor.count("(A;"), 1, descriptor)
-                self.assertIn(f";FA;;;{sid})", descriptor)
+                # SDDL serializes the machine's RID-500 account as LA, even
+                # when the ACL was set and checked with its full token SID.
+                trustee = "LA" if sid.endswith("-500") else sid
+                self.assertIn(f";FA;;;{trustee})", descriptor)
 
     def test_backend_binding_and_owned_cleanup(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

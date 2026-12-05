@@ -1,0 +1,36 @@
+{
+  "version": "0.174.0",
+  "tag": "rust-v0.174.0",
+  "source_commit": "2d42293d1d32079068f1e4ed8aa70fdbf146ec01",
+  "digest_source": "https://api.github.com/repos/openai/codex/releases/tags/rust-v0.174.0",
+  "assets": {
+    "windows-x86_64": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-package-x86_64-pc-windows-msvc.tar.gz",
+      "size": 197655995,
+      "sha256": "046e192bf216ee99937a2fbfec376446a1aa3fc4983099e5f7b2f037c76b7bee"
+    },
+    "macos-aarch64": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-package-aarch64-apple-darwin.tar.gz",
+      "size": 167025079,
+      "sha256": "60613f4f92d319ffc3065b8c07bb1339069eaec7b8e29050c69aed1f59224ef5"
+    },
+    "macos-x86_64": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-package-x86_64-apple-darwin.tar.gz",
+      "size": 180824859,
+      "sha256": "e42d50f29bdc504ea98813f3057a03a56b806b1ad972a389b27bd86a528bfa2b"
+    }
+  },
+  "notices": [
+    {
+      "filename": "OpenAI-Codex-LICENSE",
+      "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.174.0/LICENSE",
+      "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc"
+    },
+    {
+      "filename": "OpenAI-Codex-NOTICE",
+      "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.174.0/NOTICE",
+      "sha256": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915"
+    }
+  ],
+  "notice_coverage": "Preserve every bundled Codex resource and voice license, plus root LICENSE/NOTICE. These upstream files are not represented as a complete Rust dependency license audit."
+}

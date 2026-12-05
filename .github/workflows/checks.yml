@@ -41,3 +41,4 @@ jobs:
           python tests/docked_split_smoke.py
           python tests/draft_race_smoke.py
           python tests/site_smoke.py
+          python tests/chatgpt_ui_smoke.py

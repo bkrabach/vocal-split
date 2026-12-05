@@ -116,6 +116,11 @@ h2 { font-family: Georgia, "Times New Roman", serif; font-weight: 400; font-size
 .below-demo { font-size: .75rem; color: var(--muted); line-height: 1.8; margin-top: 16px; max-width: 780px; }
 .noscript-note { padding: 12px 0; font-size: .8rem; color: var(--green); }
 .setup-section { display: grid; grid-template-columns: .9fr 1fr; gap: 12%; padding-block: 64px 80px; border-top: 1px solid var(--line); scroll-margin-top: 24px; }
+.download-section { padding-block: 48px 64px; border-top: 1px solid var(--line); scroll-margin-top: 24px; }
+.download-note { max-width: 850px; margin-top: 16px; color: var(--muted); font-size: .78rem; line-height: 1.85; }
+.desktop-steps { padding-left: 24px; margin: 28px 0; max-width: 900px; }
+.desktop-steps li { font-size: .85rem; line-height: 1.85; padding-left: 8px; color: var(--muted); margin-bottom: 16px; }
+.desktop-steps strong { color: var(--ink); font-weight: 650; }
 .setup-intro h2 { margin-top: 12px; }
 .setup-intro > p:not(.eyebrow) { margin-top: 22px; font-size: .88rem; color: var(--muted); line-height: 1.85; }
 .setup-intro .button { margin-top: 26px; }

@@ -1,6 +1,6 @@
 "use strict";
 
-// WebRTC carries audio; the server alone owns delegation to Constellation.
+// WebRTC carries audio; the server alone owns delegation to the arrangement agent.
 (() => {
   const $ = (id) => document.getElementById(id);
   const storageKey = "vocal-split-live-request";
@@ -80,7 +80,7 @@
       case "session.started":
         ready = true;
         clearTimeout(startedTimer);
-        if (!ending) { phase = "connected"; status("Live connected. Speak naturally; Constellation handles edits."); }
+        if (!ending) { phase = "connected"; status("Live connected. Speak naturally; your arrangement agent handles edits."); }
         controls();
         void sendContext();
         break;
@@ -120,7 +120,7 @@
       if (result.finalized || result.status === "closed") settled(true, result.detail);
       else if (result.status === "failed") { phase = "failed"; releaseMedia(); clearInterval(timer); remember(null); callId = null; status(result.detail); controls(); }
       else if (result.status === "unconfirmed") settled(false, result.detail);
-      else if (!ending && ["queued", "working"].includes(result.backend_status)) status("Live connected. Constellation is working on the arrangement…");
+      else if (!ending && ["queued", "working"].includes(result.backend_status)) status("Live connected. Your rehearsal partner is working on the arrangement…");
       else if (result.detail && !ending) status(result.detail);
     } catch { status("Live status could not be checked. No call or arrangement request was replayed."); }
     finally { heartbeatBusy = false; }

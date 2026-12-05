@@ -71,6 +71,13 @@ body.performance .lyric-line .line-text{flex-basis:100%}
 #assistant-dialog .privacy-help{margin-top:6px;max-height:20dvh;overflow:auto}
 #assistant-dialog .privacy-help summary{min-height:44px}
 #voice-status:empty{display:none}
+.account-panel{padding:12px;border:1px solid var(--line);border-radius:8px;background:#f0f3e8;margin:8px 0;max-height:34dvh;overflow:auto;overscroll-behavior:contain;flex-shrink:1;min-height:110px}
+.account-panel h3{font-size:.95rem}
+.account-panel .button-row{flex-wrap:wrap}
+.account-panel .button-row button{font-size:.78rem}
+.account-link{display:flex;align-items:center;min-height:44px;margin-top:8px;font-weight:650;font-size:.85rem}
+#chatgpt-code{display:block;max-width:100%;padding:12px;border:1px solid var(--line);background:#fffefb;font-size:1.2rem;font-weight:700;letter-spacing:.12em;overflow-wrap:anywhere;user-select:all}
+#account-status{font-weight:600;color:var(--green)}
 @media(max-height:650px){
   #assistant-dialog .assistant-panel{overflow:auto;display:block}
   #assistant-dialog .chat-log{height:120px;min-height:54px}

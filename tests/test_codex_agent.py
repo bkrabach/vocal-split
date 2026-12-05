@@ -193,7 +193,9 @@ class FixtureMixin:
     def make_fixture(self, **scenario):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
+        # Windows temp paths can use an 8.3 alias while CodexAgent resolves the
+        # full path. Keep the fixture dispatch independent of that spelling.
+        root = Path(temp.name).resolve()
         home, workspace = root / "codex-home", root / "workspace"
         home.mkdir()
         workspace.mkdir()
@@ -208,7 +210,7 @@ class FixtureMixin:
         if not hasattr(self, "fixture_processes"):
             self.fixture_processes = []
         def fixture_popen(command, *args, **kwargs):
-            fixture = str(command[0]) == str(binary)
+            fixture = Path(command[0]).resolve() == binary.resolve()
             if fixture and os.name == "nt":
                 command = [sys.executable, str(binary), *command[1:]]
             process = original_popen(command, *args, **kwargs)

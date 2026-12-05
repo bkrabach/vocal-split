@@ -19,6 +19,25 @@ from vocal_split.server import AppServer, Handler
 
 
 class NativeLoginTests(fixtures.FixtureMixin, unittest.TestCase):
+    def test_fixture_dispatch_matches_resolved_paths_and_reaps_real_child(self):
+        root, home, workspace, binary = self.make_fixture(signed_in=False)
+        # Equivalent spelling exercises the path normalization used for
+        # Windows long/short temp aliases without requiring a real account.
+        alias = workspace / ".." / binary.name
+        process = subprocess.Popen([str(alias)], stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   env={**fixtures.os.environ, "CODEX_HOME": str(home)})
+        try:
+            process.communicate(timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+        self.assertEqual(process.returncode, 0)
+        self.assertIn(process, self.fixture_processes)
+        self.assertEqual(len(self.records(home, "launch")), 1)
+        self.assert_reaped(home)
+
     def agent_with_opener(self, opener=None, capture=None, **scenario):
         root, home, workspace, binary = self.make_fixture(signed_in=False, **scenario)
         agent = CodexAgent(binary, home, workspace, Mock(), capture=capture, auth_opener=opener)

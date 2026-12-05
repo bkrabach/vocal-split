@@ -172,7 +172,7 @@ body:not(.performance) #scroll-toggle,body:not(.performance) #font-control,body:
   #speed-inline-host .range-long,#speed-inline-host .fine-print{display:none}
   #speed-inline-host .range-compact{display:inline}
   #speed-controls button{padding:7px}
-  .set-navigation{flex:0 1 160px}
+  .set-navigation{flex:0 1 160px;margin-left:auto}
 }
 @media(min-width:768px) and (max-width:999px){#set-position{display:none}.set-navigation{flex:0 0 91px}}
 body:not(.performance) #speed-inline-host{display:none}

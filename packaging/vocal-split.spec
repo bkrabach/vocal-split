@@ -41,7 +41,7 @@ collection = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Voc
 if sys.platform == "darwin":
     app = BUNDLE(collection, name="Vocal Split.app", icon=None,
                  bundle_identifier="com.bkrabach.vocal-split",
-                 info_plist={"CFBundleShortVersionString": "0.2.1",
-                             "CFBundleVersion": "0.2.1",
+                 info_plist={"CFBundleShortVersionString": "0.2.2",
+                             "CFBundleVersion": "0.2.2",
                              "NSHighResolutionCapable": True,
                              "LSMinimumSystemVersion": "11.0"})

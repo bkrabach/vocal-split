@@ -98,6 +98,22 @@ class ConfigurationTests(unittest.TestCase):
         self.assertNotIn(CONFIG.keychain, str(raised.exception))
         self.assertNotIn("private", str(raised.exception))
 
+    def test_requirement_is_literal_source_not_a_filename(self):
+        # codesign -R treats a plain string as a path; "=" selects source text.
+        self.assertTrue(signing.DEVELOPER_ID_REQUIREMENT.startswith("=anchor apple generic"))
+
+    def test_public_codesign_failure_reason_never_includes_raw_identity_or_path(self):
+        result = subprocess.CompletedProcess([], 2, "",
+            f"{CONFIG.keychain}: no such file or directory\n{IDENTITY}\nprivate-account@example.invalid")
+        with patch.object(signing.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(RuntimeError, "exit 2") as raised:
+                signing._run(["codesign", "--verify", CONFIG.keychain])
+        message = str(raised.exception)
+        self.assertIn("no such file or directory", message)
+        self.assertNotIn(CONFIG.keychain, message)
+        self.assertNotIn(IDENTITY, message)
+        self.assertNotIn("private-account", message)
+
 
 class SpecTests(unittest.TestCase):
     def execute_spec(self, env, platform="darwin"):
@@ -299,6 +315,7 @@ class CommandOrderingTests(unittest.TestCase):
             commands = [call.args[0] for call in run.call_args_list]
             self.assertEqual(len(commands), 2)
             self.assertIn("--timestamp", commands[0])
+            self.assertLess(commands[0].index("--sign"), commands[0].index("--options"))
             self.assertEqual(commands[0][commands[0].index("--options") + 1], "runtime")
             self.assertEqual(commands[0][-1], str(app))
             self.assertNotIn("--deep", commands[0])

@@ -20,7 +20,7 @@ import uuid
 
 # Standard Developer ID Application trust chain, not an ad-hoc/local identity.
 DEVELOPER_ID_REQUIREMENT = (
-    "anchor apple generic and "
+    "=anchor apple generic and "
     "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and "
     "certificate 1[field.1.2.840.113635.100.6.2.6] exists"
 )
@@ -43,7 +43,16 @@ def _run(args, *, timeout=120):
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise RuntimeError(f"macOS {args[0]} operation failed or timed out.") from None
     if result.returncode:
-        raise RuntimeError(f"macOS {args[0]} operation failed.") from None
+        # Match only fixed public diagnostics. Never echo paths, identities,
+        # certificate subjects, command arguments or Apple's raw output.
+        reasons = ("no such file or directory", "code failed to satisfy specified code requirement(s)",
+                   "a sealed resource is missing or invalid", "code object is not signed at all",
+                   "invalid signature", "bundle format unrecognized, invalid, or unsuitable",
+                   "resource fork, Finder information, or similar detritus not allowed")
+        diagnostic = (result.stderr or "").lower()
+        reason = next((value for value in reasons if value.lower() in diagnostic), None)
+        detail = f" Public diagnostic: {reason}." if reason else ""
+        raise RuntimeError(f"macOS {args[0]} operation failed (exit {result.returncode}).{detail}") from None
     return result
 
 
@@ -104,10 +113,11 @@ def pyinstaller_environment(signing=None, env=None):
 
 
 def _sign(path, signing, *, runtime=False):
-    args = ["codesign", "--force", "--timestamp"]
+    # codesign parses modifiers after the operation; put --sign first so that
+    # --options runtime cannot be silently ignored.
+    args = ["codesign", "--sign", signing.identity, "--force", "--timestamp"]
     if runtime:
         args += ["--options", "runtime"]
-    args += ["--sign", signing.identity]
     if signing.keychain:
         args += ["--keychain", signing.keychain]
     # Deliberately no --deep: upstream Codex signatures/entitlements are intact.

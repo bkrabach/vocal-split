@@ -433,6 +433,33 @@ class BootstrapTests(unittest.TestCase):
         unknown.unlink()
         credentials.cleanup(self.env)
 
+    def test_cleanup_removes_only_owned_keychain_atomic_save_and_sqlite_sidecars(self):
+        credentials.setup(self.env)
+        names = [credentials.KEYCHAIN + suffix for suffix in
+                 (".sb-ec4c4f11-ZpTmCH", "-wal", "-shm", "-journal")]
+        for name in names:
+            (self.keychain.parent / name).write_bytes(b"synthetic keychain sidecar")
+        directory = self.keychain.parent
+        credentials.cleanup({"RUNNER_TEMP": str(self.temp)})
+        self.assertFalse(directory.exists())
+        self.assertFalse((self.root / credentials.STATE).exists())
+        self.assertEqual(self.calls[-1],
+                         ["security", "list-keychains", "-d", "user", "-s", *ORIGINAL])
+
+    def test_sidecar_symlink_or_similar_unowned_name_is_not_removed(self):
+        credentials.setup(self.env)
+        outside = self.temp / "unrelated-keep"
+        outside.write_text("keep")
+        sidecar = self.keychain.parent / (credentials.KEYCHAIN + "-wal")
+        sidecar.symlink_to(outside)
+        with self.assertRaises(credentials.BootstrapError):
+            credentials.cleanup(self.env)
+        self.assertEqual(outside.read_text(), "keep")
+        sidecar.unlink()
+        for suffix in (".sb-not-an-atomic-save", ".sb-ec4c4f11-ZpTmCH-extra", "-wal-unrelated"):
+            self.assertFalse(credentials._keychain_sidecar(credentials.KEYCHAIN + suffix))
+        credentials.cleanup(self.env)
+
     def test_public_cli_never_prints_raw_exception_identity_commands_or_environment(self):
         output = io.StringIO()
         with patch.object(credentials, "setup",

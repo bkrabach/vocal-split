@@ -160,6 +160,7 @@ async def run():
         await aligned(page, "shared", "center")
         await aligned(page, "none", "left")
         await tap(page, "#open-setup")
+        await tap(page, "#library-tab-settings")
         await expect(page.locator('[data-singer-alignment="b"]')).to_have_value("right")
         await page.locator('[data-singer-alignment="b"]').select_option("center")
         await expect(page.locator('[data-singer-alignment="b"]')).to_be_enabled()
@@ -184,7 +185,12 @@ async def run():
             await tap(page, "#mode-assignment")
             await expect(page.locator("#mode-assignment")).to_be_enabled()
             nav = await page.locator(".set-navigation").bounding_box()
-            assert nav["x"] + nav["width"] >= width - 20, nav
+            header = await page.locator(".app-header").bounding_box()
+            chat = await page.locator("#open-assistant").bounding_box()
+            library = await page.locator("#open-setup").bounding_box()
+            assert header["x"] <= nav["x"] < nav["x"] + nav["width"] <= chat["x"], (header, nav, chat)
+            assert chat["x"] + chat["width"] <= library["x"] <= header["x"] + header["width"], (chat, library, header)
+            assert header["y"] <= nav["y"] and nav["y"] + nav["height"] <= header["y"] + header["height"], (nav, header)
             await bounds(page, ["#assignment-tray button", "#assignment-tray summary", "button.lyric-line"])
             assert not await page.locator(".optional-help").first.evaluate("n=>n.open")
             assert await page.locator("#assignment-heading").evaluate("n=>getComputedStyle(n).fontSize") == await page.locator(".phrase-tools h3").evaluate("n=>getComputedStyle(n).fontSize")
@@ -192,6 +198,8 @@ async def run():
             assert await page.locator('[data-line-id="shared"]').evaluate("n=>{const t=n.querySelector('.line-text').getBoundingClientRect(),v=n.querySelector('.line-voices').getBoundingClientRect();return t.bottom<=v.top+1 && t.right<=n.getBoundingClientRect().right}")
             await tap(page, "#mode-performance")
             await expect(page.locator("#mode-performance")).to_be_enabled()
+            next_nav = await page.locator(".set-navigation").bounding_box()
+            assert abs(nav["x"] + nav["width"] - next_nav["x"] - next_nav["width"]) < 2, (nav, next_nav)
         checks.append("768/1024/1440 widths: independent log scrolling, reachable 44px Live controls, compact closed help, anchored navigation, no overflow or tag overlap")
 
         # Keyboard-sized landscape fallback must still expose explicit Live end.
@@ -286,8 +294,11 @@ async def run():
         await tap(page, '[data-close="assistant-dialog"]')
         checks.append("Explicit-only fake Live startup carries browser_id; voice start closes conversation without ending call/mic; voice pause works and End remains accessible")
 
-        # Only Setup opens song search; successful import closes nested dialogs.
+        # Search belongs to Songs, not the Settings panel; import closes the library.
         await tap(page, "#open-setup")
+        await tap(page, "#library-tab-settings")
+        await expect(page.locator("[data-open-search]")).not_to_be_visible()
+        await tap(page, "#library-tab-songs")
         await tap(page, "[data-open-search]")
         await expect(page.locator("#search-dialog")).to_be_visible()
         await tap(page, "#open-import")
@@ -297,7 +308,7 @@ async def run():
         await expect(page.locator("#import-dialog")).not_to_be_visible()
         await expect(page.locator("#search-dialog")).not_to_be_visible()
         await expect(page.locator("#setup-dialog")).not_to_be_visible()
-        checks.append("Header search removed; Setup song-search and successful-import dismissal preserved without null binding errors")
+        checks.append("Header search removed; Songs-only library search and successful-import dismissal preserved without null binding errors")
 
         fixture.unsupported = True
         assert all(command["_client"] != browser_id for command in fixture.pending)

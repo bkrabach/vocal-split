@@ -114,10 +114,22 @@ async def set_input(page, selector, value):
 
 
 async def speed(page, value):
+    await page.locator("#speed-control").tap()
+    await expect(page.locator("#speed-dialog")).to_be_visible()
+    if value > 60:
+        await page.locator("#speed-full-range").check()
     document, request = await ui_action(
         page, "update_settings", lambda: set_input(page, "#scroll-speed", value))
     assert request["args"] == {"scroll_speed": value}, request
     assert document["scroll_speed"] == value, document["scroll_speed"]
+    await page.locator('[data-close="speed-dialog"]').tap()
+
+
+async def current_song_options(page):
+    await page.locator("#library-tab-songs").tap()
+    summary = page.get_by_text("Current song options", exact=True)
+    if not await summary.evaluate("n => n.parentElement.open"):
+        await summary.tap()
 
 
 async def mode(page, value):
@@ -145,13 +157,15 @@ async def global_styles(page, server):
     first = await read_state(page)
     await speed(page, 21)
     await page.locator("#open-setup").tap()
+    await current_song_options(page)
     duplicate, _ = await ui_action(
         page, "duplicate_song", lambda: page.locator("#duplicate-song").tap())
     assert duplicate["sections"] == first["sections"]
     assert duplicate["scroll_speed"] == 21, "Duplicate must inherit its source speed"
-    await page.get_by_role("button", name="Close setup", exact=True).tap()
+    await page.get_by_role("button", name="Close library", exact=True).tap()
     await speed(page, 61)
     await page.locator("#open-setup").tap()
+    await page.locator("#library-tab-settings").tap()
     changed, request = await ui_action(
         page, "update_vocalist",
         lambda: set_input(page, 'input[aria-label="Color for Synthetic amber"]', "#123456"))
@@ -163,18 +177,27 @@ async def global_styles(page, server):
     assert request["args"] == {"id": VOICE, "alignment": "center"}, request
     assert singer(changed)["alignment"] == "center"
     assert persisted_style(server) == ("#123456", "center")
+    await page.locator("#library-tab-songs").tap()
     new, _ = await ui_action(page, "new_song", lambda: page.locator("#new-song").tap())
     assert new["sections"] == [] and new["scroll_speed"] == 24
     assert [v["id"] for v in new["vocalists"]] == [VOICE, OTHER]
     assert (singer(new)["color"], singer(new)["alignment"]) == ("#123456", "center")
-    await page.get_by_role("button", name="Close setup", exact=True).tap()
+    await expect(page.locator("#setup-dialog")).not_to_be_visible()
+    new_song_assignment = await page.locator("#mode-assignment").get_attribute("aria-pressed")
+    # Preserve the rest of the global-style regression even if the product
+    # still follows the old New-song -> Import path. Assert the requested mode
+    # transition after all persistence checks, not by bypassing the real action.
+    new_song_import = await page.locator("#import-dialog").is_visible()
+    if new_song_import:
+        await page.locator("#close-import").tap()
     await speed(page, 37)
     await page.locator("#open-setup").tap()
+    await current_song_options(page)
     styled_copy, _ = await ui_action(
         page, "duplicate_song", lambda: page.locator("#duplicate-song").tap())
     assert styled_copy["scroll_speed"] == 37
     assert (singer(styled_copy)["color"], singer(styled_copy)["alignment"]) == ("#123456", "center")
-    await page.get_by_role("button", name="Close setup", exact=True).tap()
+    await page.get_by_role("button", name="Close library", exact=True).tap()
     await speed(page, 49)
 
     songs = [(first["song_id"], 21, first["sections"]),
@@ -206,14 +229,18 @@ async def global_styles(page, server):
         assert singer(current)["alignment"] == "right"
         assert current["sections"] == sections and current["scroll_speed"] == expected_speed
         await page.locator("#open-setup").tap()
+        await page.locator("#library-tab-settings").tap()
         await expect(page.get_by_label("Color for Synthetic amber", exact=True)).to_have_value("#654321")
         await expect(page.get_by_label("Lyric alignment for Synthetic amber", exact=True)).to_have_value("right")
-        await page.get_by_role("button", name="Close setup", exact=True).tap()
+        await page.get_by_role("button", name="Close library", exact=True).tap()
     # Reopen an independent SQLite Store, rather than asserting browser state alone.
     assert Store(server.store.path).read() == await read_state(page)
     with server.store.connect() as db:
         speeds = dict(db.execute("SELECT song_id,scroll_speed FROM song_settings"))
     assert all(speeds[song_id] == value for song_id, value, _ in songs)
+    assert new_song_assignment == "true", (
+        "New song must enter Assignment after closing Library",
+        {"assignment_pressed": new_song_assignment, "opened_import": new_song_import})
     return "Global color/alignment: UI + HTTP action, same IDs in existing songs and newly created/duplicated songs, reload and SQLite reopen; per-song speeds 21/61/37/49 and exact assignments preserved"
 
 
@@ -238,7 +265,7 @@ async def gesture_target(page):
     # Resolve a currently visible, accessibility-labelled lyric row, then use
     # its measured center. No fixed/guessed page tap coordinates.
     label = await page.locator(".lyric-line[aria-label]").evaluate_all("""nodes => {
-      const bottom = document.querySelector('.performance-toolbar').getBoundingClientRect().bottom;
+      const bottom = document.querySelector('.app-header').getBoundingClientRect().bottom;
       const candidates = nodes.filter(n => {
         const r=n.getBoundingClientRect();
         return r.top > bottom+30 && r.bottom < innerHeight-30;
@@ -340,7 +367,7 @@ async def manual_scroll(page, server):
                 await manual_gesture(page, cdp, kind, direction)
     finally:
         await cdp.detach()
-    await page.get_by_role("button", name="Pause scroll", exact=True).tap()
+    await page.get_by_role("button", name="Pause scrolling", exact=True).tap()
     await stable_pause(page, "Explicit Pause")
     await page.locator("#scroll-toggle").tap()
     await page.locator("#scroll-top").tap()
@@ -376,7 +403,7 @@ async def select_lines(page, *indices):
         row = page.locator(f'button[data-line-id="polish-line-{index:03}"]')
         # Keep the row below the sticky chrome before a real touch selection.
         await row.evaluate("""n => {
-          const chrome=document.querySelector('.performance-toolbar').getBoundingClientRect().bottom;
+          const chrome=document.querySelector('.app-header').getBoundingClientRect().bottom;
           scrollBy(0,n.getBoundingClientRect().top-chrome-35);
         }""")
         await row.tap()
@@ -458,18 +485,24 @@ async def sticky_chrome(page, server):
             assert await page.evaluate("scrollY") > 1000, (width, value, "Fixture did not scroll")
             assert geometry["headerPosition"] == "sticky" and geometry["headerTop"] == "0px", geometry
             assert abs(geometry["header"]["top"]) <= 1, (width, value, geometry)
-            assert geometry["toolbarPosition"] == "sticky", geometry
-            assert abs(geometry["toolbar"]["top"] - geometry["header"]["bottom"]) <= 1, (width, value, geometry)
-            assert geometry["toolbar"]["bottom"] < height, geometry
+            assert geometry["toolbarPosition"] == "static", geometry
+            assert geometry["header"]["top"] <= geometry["toolbar"]["top"], (width, value, geometry)
+            assert geometry["toolbar"]["bottom"] <= geometry["header"]["bottom"] < height, geometry
+            assert geometry["header"]["height"] <= 80, (width, value, "Header must remain one row", geometry)
             assert geometry["headerHit"] and not geometry["overflow"], (width, value, geometry)
-            for selector in ("#mode-performance", "#mode-assignment", "#open-setup", "#open-assistant"):
+            for selector in ("#mode-performance", "#mode-assignment", "#open-setup"):
                 await expect(page.locator(selector)).to_be_in_viewport()
             if value == "performance":
                 await expect(page.locator("#scroll-toggle")).to_be_in_viewport()
+                if width <= 700 and not await page.locator("#scroll-top").is_visible():
+                    await page.locator("#stage-more > summary").tap()
                 await expect(page.locator("#scroll-top")).to_be_in_viewport()
+                await expect(page.locator("#open-assistant")).to_be_in_viewport()
+                if width <= 700:
+                    await page.locator("#stage-more > summary").tap()
             elif width > 600:
                 assert geometry["trayPosition"] == "sticky", geometry
-                assert geometry["tray"]["top"] >= geometry["toolbar"]["bottom"] + 10, geometry
+                assert geometry["tray"]["top"] >= geometry["header"]["bottom"] + 10, geometry
                 assert geometry["tray"]["bottom"] <= height, geometry
                 await expect(page.locator("#merge-lines")).to_be_in_viewport()
             else:
@@ -477,7 +510,7 @@ async def sticky_chrome(page, server):
                 # overlay; they may scroll behind the opaque pinned chrome.
                 assert geometry["trayPosition"] == "static", geometry
             evidence.append(f"{width}x{height} {value}")
-    return "Measured sticky header top=0, toolbar below it, reachable controls/no overflow; sidebar below chrome (phone document flow): " + ", ".join(evidence)
+    return "Measured one-row sticky header top=0 containing toolbar, reachable controls (phone More menu)/no overflow; sidebar below chrome (phone document flow): " + ", ".join(evidence)
 
 
 async def run():

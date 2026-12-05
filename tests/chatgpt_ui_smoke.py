@@ -129,6 +129,13 @@ async def check(browser, width, screenshots):
         await expect(page.locator("#chatgpt-auth-link")).not_to_have_attribute("href")
         assert "RAW-ERROR-CANARY" not in await page.locator("body").inner_text()
         await expect(page.locator("#chatgpt-login")).to_be_enabled()
+        fixture.account["login"] = {"status": "pending", "method": "browser",
+                                    "auth_url": "https://auth.openai.com/device",
+                                    "browser_opened": False, "browser_open_status": "unknown"}
+        await page.locator("#chatgpt-refresh").tap()
+        await expect(page.locator("#account-status")).to_contain_text("may still open later")
+        await expect(page.locator("#chatgpt-auth-link")).to_have_attribute("href", "https://auth.openai.com/device")
+        await page.locator("#chatgpt-cancel").tap()
         await page.locator("#chatgpt-alternative summary").tap()
         await page.locator("#chatgpt-device").tap()
         await expect(page.locator("#chatgpt-code")).to_have_text("TEST-ONLY")

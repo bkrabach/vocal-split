@@ -1125,7 +1125,9 @@
       cancelled: "Sign-in cancelled. You can sign in again when ready.",
       unknown: "Sign-in could not be confirmed. Use Check sign-in before starting another attempt.",
     };
-    const waiting = value.login?.method === "device"
+    const waiting = value.login?.browser_open_status === "unknown"
+      ? "Browser opening was not confirmed; it may still open later. Use the sign-in link below if needed. Keep the Vocal Split launcher open."
+      : value.login?.method === "device"
       ? "Enter the code on OpenAI’s page, then return here. Keep the Vocal Split launcher open."
       : value.login?.browser_opened === true
         ? "Finish sign-in in the browser that opened, then return here. Keep the Vocal Split launcher open."

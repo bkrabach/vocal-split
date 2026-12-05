@@ -12,18 +12,27 @@
 <body class="performance">
   <a class="skip-link" href="#lyric-sheet">Skip to lyrics</a>
   <header class="app-header">
-    <a class="brand" href="/" aria-label="Vocal Split home"><span class="brand-mark" aria-hidden="true">v/s</span><span>vocal split</span></a>
-    <div class="mode-switch" role="group" aria-label="Sheet mode"><button id="mode-performance" aria-pressed="true">Performance</button><button id="mode-assignment" aria-pressed="false">Assignment</button></div>
-    <button id="open-setup" class="quiet" aria-haspopup="dialog" aria-controls="setup-dialog" aria-expanded="false">Setup & songs</button>
-    <button id="open-assistant" class="quiet" aria-haspopup="dialog" aria-controls="assistant-dialog" aria-expanded="false">Chat / Live</button>
+    <div class="mode-switch" role="group" aria-label="Sheet mode"><button id="mode-performance" title="Performance mode" aria-label="Performance mode" aria-pressed="true">♫</button><button id="mode-assignment" title="Assign and edit" aria-label="Assignment mode" aria-pressed="false">✎</button></div>
+    <nav class="performance-toolbar" aria-label="Rehearsal controls">
+      <button id="scroll-toggle" class="primary" title="Start scrolling" aria-label="Start scrolling" aria-pressed="false">▶</button>
+      <details id="stage-more" class="stage-more" open>
+        <summary aria-label="More rehearsal controls" title="More rehearsal controls">•••</summary>
+        <div class="stage-secondary">
+          <button id="scroll-top" class="quiet" aria-label="Return to top" title="Return to top">↟</button>
+          <button id="font-control" class="quiet" aria-haspopup="dialog" aria-controls="font-dialog" title="Lyric size">Aa <span id="font-readout">34</span></button>
+          <button id="speed-control" class="quiet" aria-haspopup="dialog" aria-controls="speed-dialog" title="Scroll speed">↧ <span id="speed-readout">24</span></button>
+          <div class="set-navigation"><button id="previous-song" class="quiet" aria-label="Previous song in setlist" title="Previous song" disabled>←</button><span id="set-position">All songs</span><button id="next-song" class="quiet" aria-label="Next song in setlist" title="Next song" disabled>→</button></div>
+          <button id="open-assistant" class="quiet" aria-haspopup="dialog" aria-controls="assistant-dialog" aria-expanded="false" title="Chat / Live">Chat</button>
+        </div>
+      </details>
+    </nav>
+    <button id="open-setup" class="quiet" aria-haspopup="dialog" aria-controls="setup-dialog" aria-expanded="false" title="Songs, setlists and settings">Library</button>
   </header>
   <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-  <nav class="performance-toolbar" aria-label="Rehearsal controls">
-    <div class="transport"><button id="scroll-toggle" class="primary" aria-pressed="false">Start scroll</button><button id="scroll-top" class="quiet">Top</button><span id="scroll-status" role="status">Paused</span></div>
-    <label class="range-control" for="font-size">Type <output id="font-size-value" for="font-size">34</output><input id="font-size" type="range" min="20" max="80" value="34" aria-label="Lyric font size"></label>
-    <label class="range-control" for="scroll-speed" title="Saved for this song">Speed <output id="scroll-speed-value" for="scroll-speed">24</output><input id="scroll-speed" type="range" min="1" max="120" value="24" aria-label="Autoscroll pixels per second, saved for this song"></label>
-    <div class="set-navigation"><button id="previous-song" class="quiet" aria-label="Previous song in setlist" disabled>←</button><span id="set-position">All songs</span><button id="next-song" class="quiet" aria-label="Next song in setlist" disabled>→</button></div>
-  </nav>
+  <div id="break-hold" class="break-hold" hidden><span>Scroll hold · instrumental break</span><div class="hold-actions"><button id="extend-break" class="quiet" title="Add approximately 10 seconds to this song's scroll hold">+10 sec</button><button id="continue-scroll" class="quiet">Continue scrolling</button></div></div>
+  <span id="scroll-status" class="sr-only" role="status" aria-live="polite">Paused</span>
+  <dialog id="font-dialog" class="stage-dialog" aria-labelledby="font-heading"><div class="dialog-heading"><h2 id="font-heading">Lyric size</h2><button data-close="font-dialog" class="quiet" aria-label="Close lyric size">×</button></div><div class="touch-stepper"><button id="font-decrease" aria-label="Smaller lyrics">−</button><output id="font-size-value" for="font-size">34</output><button id="font-increase" aria-label="Larger lyrics">+</button></div><label for="font-size">Fine adjustment<input id="font-size" type="range" min="20" max="48" value="34" aria-label="Lyric font size"></label><label class="checkbox-label"><input id="font-full-range" type="checkbox"> Full range (20–80)</label><p class="fine-print">Applies to every song. Larger saved values are kept.</p></dialog>
+  <dialog id="speed-dialog" class="stage-dialog" aria-labelledby="speed-heading"><div class="dialog-heading"><h2 id="speed-heading">Scroll speed</h2><button data-close="speed-dialog" class="quiet" aria-label="Close scroll speed">×</button></div><div class="touch-stepper"><button id="speed-decrease" aria-label="Slower scrolling">−</button><output id="scroll-speed-value" for="scroll-speed">24</output><button id="speed-increase" aria-label="Faster scrolling">+</button></div><label for="scroll-speed">Fine adjustment<input id="scroll-speed" type="range" min="1" max="60" value="24" aria-label="Autoscroll pixels per second, saved for this song"></label><label class="checkbox-label"><input id="speed-full-range" type="checkbox"> Full range (1–120)</label><p class="fine-print">Pixels per second, saved for this song. Adjust by one with − and +.</p></dialog>
   <div class="editing-layout">
   <main class="sheet-panel" id="lyric-sheet" tabindex="-1">
     <div class="sheet-topline"><span id="line-count" class="muted">Connecting…</span><div class="header-status"><span class="status-dot" aria-hidden="true"></span><span id="save-status" role="status">Connecting…</span></div></div>
@@ -32,7 +41,7 @@
       <div class="assignment-only"><label class="sr-only" for="song-title">Song title</label><input id="song-title" class="song-title" placeholder="Untitled song" maxlength="200" disabled><label class="sr-only" for="song-artist">Artist</label><input id="song-artist" class="song-artist" placeholder="Add an artist" maxlength="200" disabled></div>
       <a id="source-link" class="source-link" target="_blank" rel="noopener noreferrer" hidden>Original lyrics ↗</a>
     </div>
-    <div class="sheet-guidance assignment-only"><span id="selection-hint">Tap lines to select; tap again to deselect. Use Select section for a whole section.</span></div>
+    <span id="selection-hint" hidden></span>
     <div id="sections" class="sections" aria-label="Lyrics"><p class="empty-state">Connecting to your lyric sheet…</p></div>
     <p class="sheet-footer">VOCAL SPLIT · ROOM FOR EVERY VOICE</p>
   </main>
@@ -42,6 +51,7 @@
       <div class="panel-title"><h2 id="assignment-heading">Assign voices</h2></div>
       <div class="selection-summary"><strong id="selected-count">No lines selected</strong><button id="clear-selection" class="text-button" disabled>Deselect</button></div>
       <button id="merge-lines" class="quiet full-width" disabled>Combine selected lines</button>
+      <button id="add-break" class="quiet full-width" disabled>+ Add vocal break</button>
       <p id="combine-preview" class="fine-print" role="status" hidden></p>
       <fieldset id="assignment-options" aria-describedby="assignment-help" disabled><legend class="sr-only">Vocalists for selected lines</legend><div id="assignment-choices"></div></fieldset>
       <div class="assignment-quick"><button id="all-singers" class="text-button" disabled>Choose everyone</button><button id="no-singers" class="text-button" disabled>Choose none</button></div>
@@ -57,12 +67,20 @@
   </aside>
   </div>
   <dialog id="setup-dialog" class="drawer" aria-labelledby="setup-heading">
-    <div class="dialog-heading"><div><span class="panel-eyebrow">GET READY, THEN GET SINGING</span><h2 id="setup-heading">Setup & songs</h2></div><button data-close="setup-dialog" class="quiet" aria-label="Close setup">×</button></div>
+    <div class="dialog-heading"><h2 id="setup-heading">Library</h2><button data-close="setup-dialog" class="quiet" aria-label="Close library">×</button></div>
+    <div class="library-tabs" role="tablist" aria-label="Library"><button id="library-tab-songs" role="tab" aria-selected="true" aria-controls="library-panel-songs">Songs</button><button id="library-tab-setlists" role="tab" aria-selected="false" aria-controls="library-panel-setlists" tabindex="-1">Setlists</button><button id="library-tab-settings" role="tab" aria-selected="false" aria-controls="library-panel-settings" tabindex="-1">Settings</button></div>
+    <div id="library-panel-songs" role="tabpanel" aria-labelledby="library-tab-songs">
     <section class="setup-section"><h3>Find lyrics</h3><button class="quiet full-width" data-open-search aria-haspopup="dialog" aria-controls="search-dialog">Find a song / paste lyrics</button></section>
-    <section class="setup-section"><div class="panel-title"><h3>Song library</h3><button id="new-song" class="quiet">+ New song</button></div><p id="current-song-label" class="fine-print">Loading library…</p><label class="sr-only" for="library-filter">Filter songs</label><input id="library-filter" type="search" placeholder="Filter by title or artist"><label for="setlist-filter">Show setlist<select id="setlist-filter"><option value="">All songs</option></select></label><p class="fine-print">Setlist choice is saved on this device only.</p><div class="button-row"><button id="save-song" class="quiet">Save now</button><button id="duplicate-song" class="quiet">Duplicate current</button><button id="delete-song" class="quiet">Delete current</button></div><div id="song-library" class="song-library" aria-label="Songs"></div><p id="library-status" class="fine-print" role="status"></p></section>
-    <section class="setup-section"><h3>Setlists</h3><form id="create-setlist" class="input-action"><label class="sr-only" for="setlist-name">New setlist name</label><input id="setlist-name" placeholder="New setlist name" maxlength="200" required><button>Create</button></form><div id="setlist-editor" hidden><div class="input-action"><label class="sr-only" for="setlist-rename">Setlist name</label><input id="setlist-rename" maxlength="200"><button id="rename-setlist">Rename</button></div><div id="setlist-songs" aria-label="Ordered setlist songs"></div><div class="button-row"><button id="delete-setlist" class="quiet">Delete setlist</button><button id="finish-setlist" class="primary">Done editing</button></div></div><p class="fine-print">Song changes save as you go. Done editing saves the name and returns to your lyrics.</p></section>
+    <section class="setup-section"><div class="panel-title"><h3>Your songs</h3><button id="new-song" class="quiet">+ New song</button></div><p id="current-song-label" class="fine-print">Loading library…</p><label class="sr-only" for="library-filter">Filter songs</label><input id="library-filter" type="search" placeholder="Filter by title or artist"><label for="setlist-filter">Browse<select id="setlist-filter"><option value="">All songs</option></select></label><div id="song-library" class="song-library" aria-label="Songs"></div><details class="optional-help"><summary>Current song options</summary><p class="fine-print">Edit title and artist in Assign mode on the sheet. Lyrics save automatically.</p><div class="button-row"><button id="save-song" class="quiet">Save now</button><button id="duplicate-song" class="quiet">Duplicate current</button></div><div class="danger-zone"><button id="delete-song" class="quiet">Delete current song…</button></div></details></section>
+    </div>
+    <div id="library-panel-setlists" role="tabpanel" aria-labelledby="library-tab-setlists" hidden>
+    <section class="setup-section"><h3>Your setlists</h3><p class="fine-print">Use a setlist to step through songs on stage. Edit changes its name and order.</p><div id="setlist-overview"></div><form id="create-setlist" class="input-action"><label class="sr-only" for="setlist-name">New setlist name</label><input id="setlist-name" placeholder="New setlist name" maxlength="200" required><button>Create</button></form><div id="setlist-editor" hidden><h3>Edit setlist</h3><div class="input-action"><label class="sr-only" for="setlist-rename">Setlist name</label><input id="setlist-rename" maxlength="200"><button id="rename-setlist">Save & close</button></div><div id="setlist-songs" aria-label="Ordered setlist songs"></div><div class="button-row"><button id="finish-setlist" class="primary">Done editing</button></div><div class="danger-zone"><button id="delete-setlist" class="quiet">Delete setlist…</button></div></div><p class="fine-print">Order changes save as you go. Done editing saves the name and returns to your lyrics.</p></section>
+    </div>
+    <div id="library-panel-settings" role="tabpanel" aria-labelledby="library-tab-settings" hidden>
     <section class="setup-section"><div class="panel-title"><h3>Voices</h3><span id="singer-count" class="count">0</span></div><div id="singers" class="singers"><p>Loading voices…</p></div><label for="shared-alignment">Shared-line alignment<select id="shared-alignment"><option value="left">Left</option><option value="center" selected>Center</option><option value="right">Right</option></select></label><form id="add-singer"><label for="singer-name">Add a vocalist</label><div class="input-action"><input id="singer-name" placeholder="Vocalist name" maxlength="80" required autocomplete="off"><button aria-label="Add vocalist">+</button></div></form></section>
     <section class="setup-section"><h3>Files & privacy</h3><div class="button-row"><button id="export-json" class="quiet">Export JSON</button><button id="import-json" class="quiet">Open JSON</button><button id="print" class="quiet">Print</button></div><input id="json-file" type="file" accept="application/json,.json" hidden><a class="download-link" href="/api/review/export" download>Export session review</a><p class="fine-print">Transcripts and interaction events are saved locally for session review. No raw audio is saved unless you ask. Export only when you want to share that review.</p></section>
+    </div>
+    <p id="library-status" class="fine-print" role="status"></p>
   </dialog>
   <dialog id="assistant-dialog" class="drawer" aria-labelledby="assistant-heading">
     <div class="dialog-heading"><h2 id="assistant-heading">Rehearsal partner</h2><button data-close="assistant-dialog" class="quiet" aria-label="Close conversation">×</button></div>
@@ -104,6 +122,7 @@
       <div class="dialog-actions"><button type="button" class="quiet" data-close="split-dialog">Cancel</button><button id="confirm-split" class="primary" disabled>Split into two lines</button></div>
     </form>
   </dialog>
+  <dialog id="break-dialog" aria-labelledby="break-heading"><div class="dialog-heading"><h2 id="break-heading">Vocal break</h2><button class="quiet" data-close="break-dialog" aria-label="Cancel vocal break">×</button></div><form id="break-form"><label for="break-label">Label<input id="break-label" maxlength="200" value="Instrumental break"></label><div id="break-location"><label for="break-section">Section<select id="break-section"></select></label><label for="break-placement">Place break<select id="break-placement"><option value="after">After selected line</option><option value="before">Before selected line</option><option value="end">End of section</option></select></label></div><label for="break-seconds">Scroll hold duration (approx.)</label><div class="touch-stepper"><button id="break-less" type="button" aria-label="Five seconds less">−5</button><input id="break-seconds" type="number" min="1" max="1800" step="1" value="30" required aria-describedby="break-help"><span>sec</span><button id="break-more" type="button" aria-label="Five seconds more">+5</button></div><div class="button-row" aria-label="Hold duration presets"><button type="button" data-break-preset="15">15 sec</button><button type="button" data-break-preset="30">30 sec</button><button type="button" data-break-preset="60">60 sec</button><button type="button" data-break-preset="120">120 sec</button></div><label class="checkbox-label"><input id="break-auto-resume" type="checkbox"> Resume scrolling automatically after this hold</label><p id="break-help" class="fine-print">Keeps upcoming lyrics in view; not a musical cue. By default, the sheet waits until you choose Continue scrolling. Duration is used only with automatic resume.</p><p id="break-status" class="fine-print" role="status"></p><div class="dialog-actions"><button type="button" class="quiet" data-close="break-dialog">Cancel</button><button id="save-break" class="primary">Save break</button></div></form></dialog>
   <noscript><p class="notice">Vocal Split needs JavaScript to display the shared arrangement.</p></noscript>
 </body>
 </html>

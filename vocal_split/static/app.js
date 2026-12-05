@@ -544,7 +544,7 @@
     $("add-break").disabled = locked || !state?.sections.length;
     $("save-break").disabled = locked;
     $("extend-break").disabled = locked || !breakHold || breakHold.seconds >= 1800;
-    document.querySelectorAll("[data-add-break-section], .touch-stepper button, #font-full-range, #speed-full-range").forEach((node) => { node.disabled = locked; });
+    document.querySelectorAll("[data-add-break-section], .touch-stepper button, #speed-controls button, #font-full-range, #speed-full-range").forEach((node) => { node.disabled = locked; });
     $("save-line").disabled = locked;
     $("confirm-split").disabled = locked || !splitDraft?.offsets.length;
     $("split-position").disabled = locked || !splitDraft?.offsets.length;
@@ -570,7 +570,7 @@
     return tag;
   }
   function openDialog(id, opener = document.activeElement) {
-    if (!["font-dialog", "speed-dialog"].includes(id)) pauseScroll();
+    if (id !== "speed-dialog") pauseScroll();
     if ($(id).open) return;
     if (id === "setup-dialog") setupGeneration += 1;
     dialogOpeners.set(id, opener);
@@ -1337,7 +1337,6 @@
     } finally { extendContext = null; reconcileBreakHold(); updateControls(); }
   });
   [["font", "font-size", 2], ["speed", "scroll-speed", 1]].forEach(([kind, id, step]) => {
-    $(`${kind}-control`).addEventListener("click", (event) => openDialog(`${kind}-dialog`, event.currentTarget));
     $(`${kind}-full-range`).addEventListener("change", () => {
       if (!$(`${kind}-full-range`).checked && settings[id.replace("-", "_")] > (kind === "font" ? 48 : 60)) {
         $(`${kind}-full-range`).checked = true;
@@ -1353,6 +1352,15 @@
         $(id).dispatchEvent(new Event("change", { bubbles: true }));
       });
     });
+  });
+  $("speed-control").addEventListener("click", (event) => {
+    openDialog("speed-dialog", event.currentTarget);
+    $("speed-control").setAttribute("aria-expanded", "true");
+  });
+  $("speed-dialog").addEventListener("close", () => {
+    $("speed-control").setAttribute("aria-expanded", "false");
+    if ($("speed-inline-host").contains($("speed-controls"))) $("scroll-speed").focus({ preventScroll: true });
+    else if ($("speed-control").getClientRects().length) $("speed-control").focus({ preventScroll: true });
   });
   $("shared-alignment").addEventListener("change", () => { void saveSettings({ shared_alignment: $("shared-alignment").value }); });
   ["font-size", "scroll-speed"].forEach((id) => {
@@ -1952,7 +1960,8 @@
     chatBubble,
     setLiveActive: (value) => {
       liveActive = Boolean(value);
-      $("open-assistant").textContent = liveActive ? "Live" : "Chat";
+      $("open-assistant").classList.toggle("live-active", liveActive);
+      $("open-assistant").setAttribute("aria-label", liveActive ? "Live active / Chat" : "Chat / Live");
       $("open-assistant").title = liveActive ? "Live active / Chat" : "Chat / Live";
       if (liveActive && recognition) { speechFailed = true; recognition.abort(); }
       if (liveActive) window.speechSynthesis?.cancel();
@@ -1966,6 +1975,32 @@
     const compactStage = matchMedia("(max-width:700px)");
     stageMore.open = !compactStage.matches;
     compactStage.addEventListener("change", () => { stageMore.open = !compactStage.matches; });
+    // One input and one set of listeners retain the song/revision gesture fence
+    // across rotation. Never clone controls or commit a value during relocation.
+    const inlineSpeed = matchMedia("(min-width:768px)");
+    const controls = $("speed-controls");
+    let hiddenSpeedFocus = null;
+    controls.addEventListener("focusout", (event) => {
+      // CSS can hide the inline slot before the media-query listener runs.
+      if (!inlineSpeed.matches && $("speed-inline-host").contains(controls)) hiddenSpeedFocus = event.target;
+    });
+    $("speed-control").addEventListener("focusout", (event) => {
+      if (inlineSpeed.matches) hiddenSpeedFocus = event.target;
+    });
+    const placeSpeed = () => {
+      const focus = hiddenSpeedFocus || document.activeElement;
+      hiddenSpeedFocus = null;
+      const focused = controls.contains(focus);
+      const triggerFocused = focus === $("speed-control");
+      const closing = inlineSpeed.matches && $("speed-dialog").open;
+      (inlineSpeed.matches ? $("speed-inline-host") : $("speed-dialog-host")).append(controls);
+      if (closing) $("speed-dialog").close();
+      if (triggerFocused && inlineSpeed.matches) $("scroll-speed").focus({ preventScroll: true });
+      else if (focused && inlineSpeed.matches) focus.focus({ preventScroll: true });
+      else if (focused) (compactStage.matches ? stageMore.querySelector("summary") : $("speed-control")).focus({ preventScroll: true });
+    };
+    placeSpeed();
+    inlineSpeed.addEventListener("change", placeSpeed);
     const measureChrome = () => {
       document.documentElement.style.setProperty("--header-height", `${header.getBoundingClientRect().height}px`);
       document.documentElement.style.setProperty("--chrome-height", `${header.getBoundingClientRect().height}px`);

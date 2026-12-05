@@ -54,6 +54,7 @@
   let scrollPosition = 0;
   let lastWrittenScroll = 0;
   let manualScrollUntil = 0;
+  let manualSeekUntil = 0;
   const scrollTouches = new Set();
   let wakeLock = null;
   let editLineId = null;
@@ -64,6 +65,13 @@
   const dialogOpeners = new Map();
   const setlistRenameDrafts = new Map();
   let setupGeneration = 0;
+  let libraryTab = "songs";
+  let editingSetlistId = "";
+  let breakDraft = null;
+  let breakDraftGeneration = 0;
+  let breakHold = null;
+  let extendContext = null;
+  const encounteredBreaks = new Set();
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -80,6 +88,7 @@
   }
   function saved(text) { $("save-status").textContent = text; }
   function allLines() { return state ? state.sections.flatMap((section) => section.lines) : []; }
+  function isBreak(line) { return Number.isInteger(line?.break_seconds) && line.break_seconds > 0; }
   function color(value) { return /^#[0-9a-f]{6}$/i.test(value || "") ? value : "#95aa7b"; }
   function assignedVoices(line) {
     const ids = new Set(line.vocalist_ids);
@@ -134,6 +143,8 @@
       && Array.isArray(data.sections) && data.sections.every((s) => s && typeof s.id === "string" && typeof s.label === "string" && Array.isArray(s.lines)
         && s.lines.every((line) => line && typeof line.id === "string" && typeof line.text === "string"
           && (line.hidden === undefined || typeof line.hidden === "boolean")
+          && (line.break_seconds === undefined || (isBreak(line) && line.break_seconds <= 1800 && line.vocalist_ids?.length === 0))
+          && (line.break_auto_resume === undefined || (isBreak(line) && typeof line.break_auto_resume === "boolean"))
           && Array.isArray(line.vocalist_ids) && line.vocalist_ids.every((id) => typeof id === "string")));
   }
   function acceptState(data) {
@@ -142,11 +153,13 @@
     const changedSong = state && data.song_id && state.song_id !== data.song_id;
     if (changedSong) {
       pauseScroll();
+      resetBreakRun();
       selected.clear();
       assignmentDraft = null;
       anchor = null;
     }
     state = data;
+    reconcileBreakHold();
     if (Number.isFinite(data.scroll_speed) && (!speedEditContext || changedSong || settingsDirty)) applyScrollSpeed(data.scroll_speed);
     const ids = new Set(allLines().map((line) => line.id));
     selected = new Set([...selected].filter((id) => ids.has(id)));
@@ -287,6 +300,7 @@
     if (!state.vocalists.length) $("singers").append(el("p", "muted", "Add your first voice below."));
   }
   function renderSections() {
+    if (breakHold) manualSeekUntil = 0; // rerender anchoring is not a user seek
     $("sections").replaceChildren();
     let number = 0;
     state.sections.forEach((section) => {
@@ -338,12 +352,23 @@
         heading.append(badge);
       }
       heading.append(select);
+      if (mode !== "performance") {
+        const addBreak = el("button", "quiet assignment-only", "+ Break");
+        addBreak.dataset.addBreakSection = section.id;
+        addBreak.setAttribute("aria-label", `Add vocal break to ${section.label}`);
+        addBreak.addEventListener("click", () => openBreak(null, section.id, null, addBreak));
+        heading.append(addBreak);
+      }
       group.append(heading);
       section.lines.forEach((line) => {
         if (mode === "performance" && line.hidden) return;
         number += 1;
         const entry = el("div", `lyric-entry${line.hidden ? " is-hidden" : ""}`);
         entry.dataset.entryId = line.id;
+        if (isBreak(line)) {
+          entry.classList.add("break-marker");
+          entry.dataset.breakId = line.id;
+        }
         const row = el(mode === "performance" ? "div" : "button", "lyric-line");
         const ownVoices = !uniform || line.hidden;
         if (ownVoices) {
@@ -367,13 +392,18 @@
         });
         if (ownVoices && !voices.childNodes.length) voices.append(el("span", "unassigned-mark", "—"));
         const names = line.vocalist_ids.map((id) => state.vocalists.find((v) => v.id === id)?.name).filter(Boolean);
-        row.setAttribute("aria-label", `Line ${number}: ${line.text}. ${line.hidden ? "Hidden. " : ""}${names.length ? `Voices: ${names.join(", ")}` : "Unassigned"}`);
+        row.setAttribute("aria-label", isBreak(line)
+          ? `Vocal break: ${line.text}. ${line.hidden ? "Hidden. " : ""}Scroll hold; not a musical cue.`
+          : `Line ${number}: ${line.text}. ${line.hidden ? "Hidden. " : ""}${names.length ? `Voices: ${names.join(", ")}` : "Unassigned"}`);
         if (mode !== "performance") {
           const mark = el("span", "selection-mark");
           mark.setAttribute("aria-hidden", "true");
           row.append(mark);
         }
         const text = el("span", "line-text", line.text || " ");
+        if (isBreak(line)) text.append(el("small", "break-description", line.break_auto_resume
+          ? "Scroll hold · automatic resume enabled · not a musical cue"
+          : "Scroll hold · tap Continue scrolling when ready"));
         text.style.textAlign = lineAlignment(line);
         row.append(lineNumber, text);
         if (line.hidden) row.append(el("span", "hidden-label", "Hidden"));
@@ -398,7 +428,11 @@
           edit.dataset.focusKey = `edit-line-${line.id}`;
           edit.dataset.lineEdit = line.id;
           edit.setAttribute("aria-label", `Edit line ${number}`);
-          edit.addEventListener("click", () => openLineEdit(line.id, edit));
+          if (isBreak(line)) {
+            edit.textContent = "Edit hold";
+            edit.dataset.breakEdit = line.id;
+          }
+          edit.addEventListener("click", () => isBreak(line) ? openBreak(line.id, section.id, null, edit) : openLineEdit(line.id, edit));
           const split = el("button", "quiet", "Split");
           split.type = "button";
           split.dataset.focusKey = `split-line-${line.id}`;
@@ -411,7 +445,18 @@
           visibility.dataset.lineVisibility = line.id;
           visibility.setAttribute("aria-label", `${line.hidden ? "Show" : "Hide"} line ${number}`);
           visibility.addEventListener("click", () => { void action("set_line_hidden", { line_ids: [line.id], hidden: !line.hidden }); });
-          tools.append(edit, split, visibility);
+          if (isBreak(line)) {
+            const remove = el("button", "quiet", "Remove break");
+            remove.dataset.breakRemove = line.id;
+            remove.addEventListener("click", () => { void action("remove_break", { id: line.id }); });
+            tools.append(edit, remove, visibility);
+          } else {
+            const addBreak = el("button", "quiet", "+ Break");
+            addBreak.dataset.addBreakAfter = line.id;
+            addBreak.setAttribute("aria-label", `Add vocal break after line ${number}`);
+            addBreak.addEventListener("click", () => openBreak(null, section.id, line.id, addBreak));
+            tools.append(edit, split, visibility, addBreak);
+          }
           entry.append(tools);
         }
         group.append(entry);
@@ -442,7 +487,7 @@
     });
     $("selected-count").textContent = selected.size ? `${selected.size} ${selected.size === 1 ? "line" : "lines"} selected` : "No lines selected";
     $("tray-count").textContent = selected.size ? `${selected.size} selected` : "No selection";
-    $("selection-hint").textContent = selected.size ? `${selected.size} selected · Combine or assign →` : "Tap adjacent lines to select them, then Combine selected lines.";
+    $("selection-hint").textContent = "";
     $("chat-context").textContent = selected.size ? `${selected.size} selected ${selected.size === 1 ? "line" : "lines"}` : "Whole song context";
     $("assignment-choices").replaceChildren();
     const lines = allLines().filter((line) => selected.has(line.id));
@@ -477,13 +522,14 @@
   }
   function updateControls() {
     const locked = !state || busy || chatPending;
+    const selectedBreak = allLines().some((line) => selected.has(line.id) && isBreak(line));
     ["undo", "song-title", "song-artist", "new-song", "export-json", "import-json", "open-import"].forEach((id) => { $(id).disabled = locked || (id === "undo" && !state?.can_undo); });
     $("add-singer").querySelectorAll("input,button").forEach((node) => { node.disabled = locked; });
     $("singers").querySelectorAll("input,button,select").forEach((node) => { node.disabled = locked; });
     $("shared-alignment").disabled = locked;
     document.querySelectorAll(".section-label").forEach((node) => { node.disabled = locked; });
-    $("assignment-options").disabled = locked || !selected.size;
-    ["all-singers", "no-singers", "apply-assignment", "clear-assignment"].forEach((id) => { $(id).disabled = locked || !selected.size || (id !== "clear-assignment" && !state?.vocalists.length); });
+    $("assignment-options").disabled = locked || !selected.size || selectedBreak;
+    ["all-singers", "no-singers", "apply-assignment", "clear-assignment"].forEach((id) => { $(id).disabled = locked || !selected.size || selectedBreak || (id !== "clear-assignment" && !state?.vocalists.length); });
     $("clear-selection").disabled = !selected.size;
     $("confirm-import").disabled = locked || previewPending || previewUnresolved;
     $("use-import-draft").hidden = !previewUnresolved || !$("import-text").value.trim();
@@ -492,9 +538,13 @@
     $("microphone").disabled = liveActive || accountBusy || (agentBackend === "codex" && accountUncertain) || !recognition || (!listening && (locked || !agentReady));
     $("speak-replies").disabled = liveActive || !window.speechSynthesis;
     ["save-song", "duplicate-song", "delete-song", "auto-collapse", "mode-performance", "mode-assignment", "font-size", "scroll-speed"].forEach((id) => { $(id).disabled = locked; });
-    $("merge-lines").disabled = locked || selected.size < 2;
-    $("edit-line").disabled = locked || selected.size !== 1;
-    $("split-line").disabled = locked || selected.size !== 1;
+    $("merge-lines").disabled = locked || selected.size < 2 || selectedBreak;
+    $("edit-line").disabled = locked || selected.size !== 1 || selectedBreak;
+    $("split-line").disabled = locked || selected.size !== 1 || selectedBreak;
+    $("add-break").disabled = locked || !state?.sections.length;
+    $("save-break").disabled = locked;
+    $("extend-break").disabled = locked || !breakHold || breakHold.seconds >= 1800;
+    document.querySelectorAll("[data-add-break-section], .touch-stepper button, #font-full-range, #speed-full-range").forEach((node) => { node.disabled = locked; });
     $("save-line").disabled = locked;
     $("confirm-split").disabled = locked || !splitDraft?.offsets.length;
     $("split-position").disabled = locked || !splitDraft?.offsets.length;
@@ -520,7 +570,7 @@
     return tag;
   }
   function openDialog(id, opener = document.activeElement) {
-    pauseScroll();
+    if (!["font-dialog", "speed-dialog"].includes(id)) pauseScroll();
     if ($(id).open) return;
     if (id === "setup-dialog") setupGeneration += 1;
     dialogOpeners.set(id, opener);
@@ -546,6 +596,8 @@
     $("font-size-value").value = settings.font_size;
     $("scroll-speed").value = settings.scroll_speed;
     $("scroll-speed-value").value = settings.scroll_speed;
+    syncStageControls();
+    if (breakHold) manualSeekUntil = 0;
     document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
     applyMode(value.mode || mode);
     if (state && previousAlignment !== settings.shared_alignment) preserveFocus(renderSections);
@@ -554,6 +606,16 @@
     settings.scroll_speed = Math.max(1, Math.min(120, Number(value) || 24));
     $("scroll-speed").value = settings.scroll_speed;
     $("scroll-speed-value").value = settings.scroll_speed;
+    syncStageControls();
+  }
+  function syncStageControls() {
+    [["font", "font-size", settings.font_size, 48, 80], ["speed", "scroll-speed", settings.scroll_speed, 60, 120]].forEach(([kind, id, value, common, full]) => {
+      if (value > common) $(`${kind}-full-range`).checked = true;
+      $(id).max = $(`${kind}-full-range`).checked ? full : common;
+      $(id).value = value;
+      $(`${id}-value`).value = value;
+      $(`${kind}-readout`).textContent = value;
+    });
   }
   async function saveSettings(changes) {
     settingsDirty = true;
@@ -565,12 +627,16 @@
     scrolling = false;
     scrollTouches.clear();
     manualScrollUntil = 0;
+    manualSeekUntil = 0;
     cancelAnimationFrame(scrollFrame);
     scrollFrame = null;
     previousFrame = null;
-    $("scroll-toggle").textContent = "Start scroll";
+    if (breakHold) breakHold.lastTime = null;
+    $("scroll-toggle").textContent = "▶";
+    $("scroll-toggle").title = "Start scrolling";
+    $("scroll-toggle").setAttribute("aria-label", "Start scrolling");
     $("scroll-toggle").setAttribute("aria-pressed", "false");
-    $("scroll-status").textContent = message;
+    $("scroll-status").textContent = breakHold ? "Scroll hold paused. Continue scrolling when ready." : message;
     if (wakeLock) { void wakeLock.release().catch(() => {}); wakeLock = null; }
   }
   function animateScroll(time) {
@@ -580,6 +646,25 @@
     if (scrollTouches.size || performance.now() < manualScrollUntil) {
       scrollPosition = window.scrollY;
       lastWrittenScroll = window.scrollY;
+      previousFrame = time;
+      scrollFrame = requestAnimationFrame(animateScroll);
+      return;
+    }
+    if (breakHold) {
+      if (breakHold.auto && breakHold.lastTime !== null) {
+        const elapsed = time - breakHold.lastTime;
+        // Stalled/background frames cannot skip a hold or jump the sheet.
+        if (elapsed > 0 && elapsed < 250) breakHold.remaining -= elapsed;
+      }
+      if (breakHold.auto && breakHold.remaining <= 0) clearBreakHold();
+      else {
+        breakHold.lastTime = time;
+        previousFrame = time;
+        scrollFrame = requestAnimationFrame(animateScroll);
+        return;
+      }
+    }
+    if (encounterBreak()) {
       previousFrame = time;
       scrollFrame = requestAnimationFrame(animateScroll);
       return;
@@ -600,18 +685,21 @@
     scrollFrame = requestAnimationFrame(animateScroll);
   }
   function startScroll() {
-    if (scrolling || mode !== "performance" || document.hidden || !state || document.querySelector("dialog[open]")) return;
+    if (scrolling || mode !== "performance" || document.hidden || !state || document.querySelector("dialog[open]:not(.stage-dialog)")) return;
     if (window.scrollY >= document.documentElement.scrollHeight - innerHeight - 1) {
       pauseScroll("End of song");
       return;
     }
     scrolling = true;
+    manualSeekUntil = 0;
     previousFrame = null;
     scrollPosition = window.scrollY;
     lastWrittenScroll = window.scrollY;
-    $("scroll-toggle").textContent = "Pause scroll";
+    $("scroll-toggle").textContent = "Ⅱ";
+    $("scroll-toggle").title = "Pause scrolling";
+    $("scroll-toggle").setAttribute("aria-label", "Pause scrolling");
     $("scroll-toggle").setAttribute("aria-pressed", "true");
-    $("scroll-status").textContent = "Scrolling";
+    $("scroll-status").textContent = breakHold ? "Scroll hold · instrumental break" : "Scrolling";
     scrollFrame = requestAnimationFrame(animateScroll);
     // Optional: neither a button nor an acknowledged agent request depends on it.
     if (navigator.wakeLock) void navigator.wakeLock.request("screen").then((lock) => {
@@ -622,7 +710,68 @@
   }
   function scrollTop() {
     pauseScroll();
+    resetBreakRun();
     window.scrollTo({ top: 0, behavior: "instant" });
+  }
+  function clearBreakHold() {
+    breakHold = null;
+    $("break-hold").hidden = true;
+    $("extend-break").disabled = true;
+    previousFrame = null;
+    scrollPosition = lastWrittenScroll = window.scrollY;
+    $("scroll-status").textContent = scrolling ? "Scrolling" : "Paused";
+  }
+  function resetBreakRun() { clearBreakHold(); encounteredBreaks.clear(); }
+  function reconcileBreakHold() {
+    if (!breakHold) return;
+    const line = allLines().find((item) => item.id === breakHold.id);
+    if (!line || line.hidden || !isBreak(line)) { clearBreakHold(); return; }
+    if (extendContext?.hold === breakHold && extendContext.songId === state.song_id
+      && line.break_seconds === extendContext.target && breakHold.seconds === extendContext.from
+      && Boolean(line.break_auto_resume) === breakHold.auto && line.text === breakHold.text) {
+      // Defer applying the extension until the mutation itself is confirmed.
+      // A conflict reload may discover a previously unconfirmed save.
+      return;
+    }
+    if (line.break_seconds !== breakHold.seconds || Boolean(line.break_auto_resume) !== breakHold.auto || line.text !== breakHold.text) {
+      pauseScroll();
+      breakHold.seconds = line.break_seconds;
+      breakHold.remaining = line.break_seconds * 1000;
+      breakHold.auto = Boolean(line.break_auto_resume);
+      breakHold.text = line.text;
+      $("scroll-status").textContent = "Scroll hold edited; paused. Start scrolling to use the updated hold, or Continue scrolling to skip it.";
+    }
+  }
+  function breakGuide() {
+    const top = document.querySelector(".app-header").getBoundingClientRect().bottom;
+    // Hold early, leaving the following lyrics below the marker in view.
+    return { top, guide: top + Math.min(120, (innerHeight - top) * 0.22) };
+  }
+  function consumeManuallyPassedBreaks() {
+    const { guide } = breakGuide();
+    for (const marker of document.querySelectorAll(".break-marker")) {
+      if (marker.getBoundingClientRect().top <= guide) encounteredBreaks.add(marker.dataset.breakId);
+    }
+  }
+  function encounterBreak() {
+    const { top, guide } = breakGuide();
+    for (const marker of document.querySelectorAll(".break-marker")) {
+      const id = marker.dataset.breakId;
+      if (encounteredBreaks.has(id)) continue;
+      const rect = marker.getBoundingClientRect();
+      if (rect.bottom < top) { encounteredBreaks.add(id); continue; }
+      if (rect.top > guide) break;
+      const line = allLines().find((item) => item.id === id);
+      if (!line || line.hidden) continue;
+      encounteredBreaks.add(id);
+      breakHold = { id, seconds: line.break_seconds, remaining: line.break_seconds * 1000,
+        auto: Boolean(line.break_auto_resume), lastTime: null, y: window.scrollY, text: line.text };
+      $("break-hold").hidden = false;
+      $("extend-break").disabled = busy || chatPending || line.break_seconds >= 1800;
+      $("scroll-status").textContent = "Scroll hold · instrumental break. Continue scrolling when ready.";
+      return true;
+    }
+    return false;
   }
   function performanceState() { return { scrolling, top: Math.max(0, window.scrollY) }; }
   function commandGuard(command) {
@@ -697,6 +846,31 @@
     } finally { performancePolling = false; }
   }
   function currentSetlist() { return library?.setlists.find((item) => item.id === activeSetlist); }
+  function currentEditingSetlist() { return library?.setlists.find((item) => item.id === editingSetlistId); }
+  function showLibraryTab(tab, focus = false) {
+    if (libraryTab !== tab) setupGeneration += 1;
+    libraryTab = tab;
+    ["songs", "setlists", "settings"].forEach((name) => {
+      const chosen = name === tab;
+      $(`library-tab-${name}`).setAttribute("aria-selected", String(chosen));
+      $(`library-tab-${name}`).tabIndex = chosen ? 0 : -1;
+      $(`library-panel-${name}`).hidden = !chosen;
+    });
+    if (focus) $(`library-tab-${tab}`).focus();
+  }
+  async function useSetlist(id) {
+    const list = library?.setlists.find((item) => item.id === id);
+    if (!list || busy || chatPending) return;
+    const generation = setupGeneration;
+    const revision = library.revision;
+    if (!list.song_ids.includes(state?.song_id) && list.song_ids.length
+      && !await action("open_song", { id: list.song_ids[0] }, revision)) return;
+    rememberSetlist(id);
+    if (generation === setupGeneration && $("setup-dialog").open) {
+      $("setup-dialog").close();
+      $("lyric-sheet").focus({ preventScroll: true });
+    }
+  }
   function rememberSetlist(id) {
     activeSetlist = id;
     try { localStorage.setItem("vocal-split-setlist", id); } catch { /* optional local preference */ }
@@ -751,7 +925,13 @@
       const row = el("div", `library-song${song.id === state?.song_id ? " is-current" : ""}`);
       const text = el("div");
       text.append(el("strong", "", song.title || "Untitled song"), el("small", "", song.artist || "No artist"));
-      const open = libraryButton(song.id === state?.song_id ? "Current" : "Open", () => { void action("open_song", { id: song.id }); }, `Open ${song.title}`);
+      const open = libraryButton("Open", async () => {
+        const generation = setupGeneration;
+        if (await action("open_song", { id: song.id }) && generation === setupGeneration && $("setup-dialog").open) {
+          $("setup-dialog").close();
+          $("lyric-sheet").focus({ preventScroll: true });
+        }
+      }, `Open ${song.title}`);
       open.dataset.focusKey = `open-song-${song.id}`;
       row.append(text, open);
       $("song-library").append(row);
@@ -759,9 +939,29 @@
     if (!songs.length) $("song-library").append(el("p", "fine-print", "No songs in this view."));
     // A selected setlist shows its order; an unfiltered add menu still offers
     // every library song without switching the active setlist.
-    $("setlist-editor").hidden = !list;
+    $("setlist-overview").replaceChildren();
+    library.setlists.forEach((item) => {
+      const row = el("div", "setlist-overview-row");
+      const buttons = el("div", "button-row");
+      const use = libraryButton("Use setlist", () => { void useSetlist(item.id); }, `Use setlist ${item.name}`);
+      use.dataset.useSetlist = item.id;
+      const edit = libraryButton("Edit", () => {
+        editingSetlistId = item.id;
+        setupGeneration += 1;
+        renderLibrary();
+        $("setlist-rename").focus({ preventScroll: true });
+      }, `Edit setlist ${item.name}`);
+      edit.dataset.editSetlist = item.id;
+      buttons.append(use, edit);
+      row.append(el("strong", "", item.name), el("span", "fine-print", `${item.song_ids.length} songs${item.id === activeSetlist ? " · In use" : ""}`), buttons);
+      $("setlist-overview").append(row);
+    });
+    if (!library.setlists.length) $("setlist-overview").append(el("p", "fine-print", "No setlists yet. Create one below."));
+    const editList = currentEditingSetlist();
+    $("setlist-editor").hidden = !editList;
     $("setlist-songs").replaceChildren();
-    if (list) {
+    if (editList) {
+      const list = editList;
       $("setlist-rename").value = setlistRenameDrafts.get(list.id) ?? list.name;
       list.song_ids.forEach((id, index) => {
         const song = library.songs.find((item) => item.id === id);
@@ -789,7 +989,7 @@
     document.querySelectorAll("[data-library-action]").forEach((node) => { node.disabled = !state || busy || chatPending || node.dataset.edgeDisabled === "true"; });
   }
   function moveSetlistSong(index, delta) {
-    const list = currentSetlist();
+    const list = currentEditingSetlist();
     if (!list || index + delta < 0 || index + delta >= list.song_ids.length) return;
     const ids = [...list.song_ids];
     [ids[index], ids[index + delta]] = [ids[index + delta], ids[index]];
@@ -812,7 +1012,7 @@
     const chosen = lines.filter((line) => selected.has(line.id));
     const signature = (line) => [...line.vocalist_ids].sort().join("\u0000");
     return { chosen, valid: sections.length === 1 && chosen.length >= 2 && indices.at(-1) - indices[0] + 1 === chosen.length
-      && chosen.every((line) => signature(line) === signature(chosen[0]) && Boolean(line.hidden) === Boolean(chosen[0].hidden)) };
+      && chosen.every((line) => !isBreak(line) && signature(line) === signature(chosen[0]) && Boolean(line.hidden) === Boolean(chosen[0].hidden)) };
   }
   function mergeSelection() {
     const { chosen, valid } = combineSelection();
@@ -824,7 +1024,7 @@
   }
   function isEditing() {
     const active = document.activeElement;
-    return $("import-dialog").open || $("edit-dialog").open || (active && active.matches("input:not([type='checkbox']),textarea"))
+    return $("import-dialog").open || $("edit-dialog").open || $("break-dialog").open || (active && active.matches("input:not([type='checkbox']),textarea"))
       || Boolean(window.getSelection()?.toString());
   }
   async function poll() {
@@ -1102,6 +1302,40 @@
   }));
   $("scroll-toggle").addEventListener("click", () => { if (scrolling) pauseScroll(); else startScroll(); });
   $("scroll-top").addEventListener("click", scrollTop);
+  $("continue-scroll").addEventListener("click", () => { clearBreakHold(); if (!scrolling) startScroll(); });
+  $("extend-break").addEventListener("click", async () => {
+    if (!breakHold || busy || chatPending || breakHold.seconds >= 1800) return;
+    const hold = breakHold, songId = state.song_id, revision = state.revision;
+    const target = Math.min(1800, hold.seconds + 10);
+    extendContext = { hold, songId, from: hold.seconds, target };
+    try {
+      const ok = await action("update_break", { id: hold.id, seconds: target }, revision);
+      if (ok && breakHold === hold && state.song_id === songId) {
+        hold.remaining += (target - hold.seconds) * 1000;
+        hold.seconds = target;
+        $("scroll-status").textContent = "Scroll hold extended.";
+        notify("Scroll hold extended.");
+      }
+    } finally { extendContext = null; reconcileBreakHold(); updateControls(); }
+  });
+  [["font", "font-size", 2], ["speed", "scroll-speed", 1]].forEach(([kind, id, step]) => {
+    $(`${kind}-control`).addEventListener("click", (event) => openDialog(`${kind}-dialog`, event.currentTarget));
+    $(`${kind}-full-range`).addEventListener("change", () => {
+      if (!$(`${kind}-full-range`).checked && settings[id.replace("-", "_")] > (kind === "font" ? 48 : 60)) {
+        $(`${kind}-full-range`).checked = true;
+        notify("Your saved higher value is kept. Lower it before switching to the common range.");
+      }
+      syncStageControls();
+    });
+    [["decrease", -step], ["increase", step]].forEach(([direction, delta]) => {
+      $(`${kind}-${direction}`).addEventListener("click", () => {
+        if (busy || chatPending || !state) return;
+        $(id).value = Math.max(Number($(id).min), Math.min(Number($(id).max), Number($(id).value) + delta));
+        $(id).dispatchEvent(new Event("input", { bubbles: true }));
+        $(id).dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    });
+  });
   $("shared-alignment").addEventListener("change", () => { void saveSettings({ shared_alignment: $("shared-alignment").value }); });
   ["font-size", "scroll-speed"].forEach((id) => {
     const key = id.replace("-", "_");
@@ -1109,7 +1343,11 @@
       if (id === "scroll-speed" && !speedEditContext) speedEditContext = { songId: state?.song_id, revision: state?.revision };
       settings[key] = Number($(id).value);
       $(`${id}-value`).value = $(id).value;
-      if (id === "font-size") document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
+      syncStageControls();
+      if (id === "font-size") {
+        if (breakHold) manualSeekUntil = 0;
+        document.documentElement.style.setProperty("--lyric-size", `${settings.font_size}px`);
+      }
     });
     $(id).addEventListener("change", async () => {
       if (id !== "scroll-speed") { void saveSettings({ [key]: settings[key] }); return; }
@@ -1127,22 +1365,50 @@
     });
   });
   function manualScroll() { if (scrolling) manualScrollUntil = performance.now() + 140; }
-  document.addEventListener("wheel", manualScroll, { passive: true });
-  document.addEventListener("touchstart", (event) => {
-    if (event.target.closest(".performance-toolbar,dialog")) return;
-    for (const touch of event.changedTouches || []) scrollTouches.add(touch.identifier);
+  function armManualSeek() {
+    // A scroll event alone is not user intent: font changes and document
+    // rerenders can make the browser anchor the same visible line at a new Y.
+    manualSeekUntil = performance.now() + 600;
     manualScroll();
+  }
+  function outsideSheet(event) { return event.target.closest(".app-header,.break-hold,dialog"); }
+  document.addEventListener("wheel", (event) => {
+    // Wheel input over pinned stage controls still scrolls the document.
+    if (event.isTrusted && !event.target.closest("dialog")) armManualSeek();
+  }, { passive: true });
+  document.addEventListener("pointerdown", (event) => {
+    if (event.isTrusted && !outsideSheet(event)) armManualSeek();
+  }, { passive: true });
+  document.addEventListener("touchstart", (event) => {
+    if (!event.isTrusted || outsideSheet(event)) return;
+    for (const touch of event.changedTouches || []) scrollTouches.add(touch.identifier);
+    armManualSeek();
   }, { passive: true });
   ["touchend", "touchcancel"].forEach((type) => document.addEventListener(type, (event) => {
+    const tracked = [...event.changedTouches || []].some((touch) => scrollTouches.has(touch.identifier));
     for (const touch of event.changedTouches || []) scrollTouches.delete(touch.identifier);
-    manualScroll();
+    if (tracked) armManualSeek();
   }, { passive: true }));
   window.addEventListener("scroll", () => {
-    if (scrolling && Math.abs(window.scrollY - lastWrittenScroll) > 1) manualScroll();
+    if (Math.abs(window.scrollY - lastWrittenScroll) <= 1) return;
+    const seeking = scrollTouches.size || performance.now() < manualSeekUntil;
+    if (seeking) {
+      // A manual crossing chooses a new reading position, even if the marker
+      // remains visible above the guide. Do not hold retroactively afterward.
+      consumeManuallyPassedBreaks();
+      if (breakHold && Math.abs(window.scrollY - breakHold.y) > 24) clearBreakHold();
+      manualSeekUntil = performance.now() + 600; // include touch/wheel momentum
+    } else if (breakHold) {
+      // Layout anchoring keeps the hold and its exact remaining/manual state.
+      breakHold.y = window.scrollY;
+    }
+    manualScroll();
   }, { passive: true });
   document.addEventListener("keydown", (event) => {
-    if (scrolling && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)
-      && !event.target.matches("input,textarea,select,button")) manualScroll();
+    if (event.isTrusted && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(event.key)
+      && !event.target.closest("dialog")
+      && !event.target.matches("input,textarea,select")
+      && !(event.key === " " && event.target.closest("button,summary"))) armManualSeek();
   });
   window.addEventListener("resize", () => {
     // Browser chrome may resize the viewport during an iPad swipe. Keep
@@ -1154,6 +1420,15 @@
     }
   });
   $("library-filter").addEventListener("input", renderLibrary);
+  ["songs", "setlists", "settings"].forEach((tab, index, tabs) => {
+    $(`library-tab-${tab}`).addEventListener("click", () => showLibraryTab(tab));
+    $(`library-tab-${tab}`).addEventListener("keydown", (event) => {
+      if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? 2 : (index + (event.key === "ArrowRight" ? 1 : 2)) % 3;
+      showLibraryTab(tabs[next], true);
+    });
+  });
   $("setlist-filter").addEventListener("change", () => rememberSetlist($("setlist-filter").value));
   $("save-song").addEventListener("click", () => { void action("save_song"); });
   $("duplicate-song").addEventListener("click", () => { void action("duplicate_song"); });
@@ -1166,24 +1441,28 @@
     if (name && await action("create_setlist", { name, song_ids: [] })) {
       $("setlist-name").value = "";
       const created = library?.setlists.filter((item) => item.name === name).at(-1);
-      if (created) rememberSetlist(created.id);
+      if (created) { editingSetlistId = created.id; setupGeneration += 1; renderLibrary(); }
     }
   });
-  $("setlist-rename").addEventListener("input", () => { if (activeSetlist) setlistRenameDrafts.set(activeSetlist, $("setlist-rename").value); });
+  $("setlist-rename").addEventListener("input", () => { if (editingSetlistId) setlistRenameDrafts.set(editingSetlistId, $("setlist-rename").value); });
   async function finishSetlist() {
     if (busy || chatPending || !$("setup-dialog").open) return;
-    const list = currentSetlist(), draft = $("setlist-rename").value;
+    const list = currentEditingSetlist(), draft = $("setlist-rename").value;
     const name = draft.trim(), generation = setupGeneration;
     if (!list) return;
     if (!name) { notify("A setlist needs a name.", true); $("setlist-rename").focus(); return; }
     // An explicit draft still needs confirmation even if it matches our cached
     // name: a previous save may have committed before its response was lost.
     if ((name !== list.name || setlistRenameDrafts.has(list.id))
-      && !await action("update_setlist", { id: list.id, name })) return;
+      && !await action("update_setlist", { id: list.id, name })) {
+      $("library-status").textContent = "Save was not confirmed. Your name draft is kept. Check the setlist before trying again.";
+      return;
+    }
     // A delayed save must not dismiss a newer editing session or newer typing.
-    if (generation === setupGeneration && $("setup-dialog").open && activeSetlist === list.id
+    if (generation === setupGeneration && $("setup-dialog").open && editingSetlistId === list.id
       && $("setlist-rename").value === draft) {
       setlistRenameDrafts.delete(list.id);
+      rememberSetlist(list.id);
       renderLibrary();
       $("setup-dialog").close();
     }
@@ -1191,7 +1470,7 @@
   $("rename-setlist").addEventListener("click", () => { void finishSetlist(); });
   $("finish-setlist").addEventListener("click", () => { void finishSetlist(); });
   $("delete-setlist").addEventListener("click", () => {
-    const list = currentSetlist();
+    const list = currentEditingSetlist();
     if (list && window.confirm(`Delete setlist “${list.name}”? The songs stay in your library.`)) void action("delete_setlist", { id: list.id });
   });
   [["previous-song", -1], ["next-song", 1]].forEach(([id, delta]) => $(id).addEventListener("click", () => {
@@ -1205,8 +1484,72 @@
     if ($("collapse-scope").value) args.section_id = $("collapse-scope").value;
     void action("auto_collapse", args);
   });
+  function openBreak(id, sectionId, afterId, opener) {
+    if (!state || busy || chatPending) return;
+    const line = allLines().find((item) => item.id === id);
+    breakDraft = { id, sectionId, afterId, songId: state.song_id, revision: state.revision };
+    breakDraftGeneration += 1;
+    $("break-heading").textContent = id ? "Edit vocal break" : "Add vocal break";
+    $("break-label").value = line?.text || "Instrumental break";
+    $("break-seconds").value = line?.break_seconds || 30;
+    $("break-auto-resume").checked = Boolean(line?.break_auto_resume);
+    $("break-section").replaceChildren(...state.sections.map((section) => new Option(section.label, section.id)));
+    $("break-section").value = sectionId;
+    $("break-location").hidden = Boolean(id);
+    $("break-placement").value = afterId ? "after" : "end";
+    $("break-status").textContent = "Nothing changes until you save.";
+    updateBreakPlacement();
+    openDialog("break-dialog", opener);
+  }
+  function updateBreakPlacement() {
+    const hasAnchor = breakDraft?.afterId && $("break-section").value === breakDraft.sectionId;
+    [...$("break-placement").options].forEach((option) => { option.disabled = option.value !== "end" && !hasAnchor; });
+    if (!hasAnchor) $("break-placement").value = "end";
+  }
+  $("add-break").addEventListener("click", (event) => {
+    const lineId = [...selected].at(-1);
+    const section = state.sections.find((item) => item.lines.some((line) => line.id === lineId)) || state.sections[0];
+    if (section) openBreak(null, section.id, lineId || null, event.currentTarget);
+  });
+  $("break-section").addEventListener("change", updateBreakPlacement);
+  ["break-label", "break-seconds", "break-auto-resume", "break-section", "break-placement"].forEach((id) => {
+    $(id).addEventListener("input", () => { breakDraftGeneration += 1; });
+  });
+  function setBreakSeconds(value) {
+    $("break-seconds").value = Math.max(1, Math.min(1800, value));
+    breakDraftGeneration += 1;
+  }
+  $("break-less").addEventListener("click", () => setBreakSeconds(Number($("break-seconds").value) - 5));
+  $("break-more").addEventListener("click", () => setBreakSeconds(Number($("break-seconds").value) + 5));
+  document.querySelectorAll("[data-break-preset]").forEach((button) => button.addEventListener("click", () => setBreakSeconds(Number(button.dataset.breakPreset))));
+  $("break-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!breakDraft || busy || chatPending) return;
+    const draft = breakDraft, generation = breakDraftGeneration;
+    if (draft.songId !== state.song_id || draft.revision !== state.revision) {
+      $("break-status").textContent = "The sheet changed. Your draft is kept. Cancel and reopen the intended break before saving.";
+      return;
+    }
+    const args = { seconds: Number($("break-seconds").value), text: $("break-label").value.trim() || "Instrumental break",
+      auto_resume: $("break-auto-resume").checked };
+    if (!Number.isInteger(args.seconds) || args.seconds < 1 || args.seconds > 1800) return;
+    if (draft.id) args.id = draft.id;
+    else {
+      args.section_id = $("break-section").value;
+      if ($("break-placement").value !== "end" && args.section_id === draft.sectionId && draft.afterId) {
+        args[$("break-placement").value === "before" ? "before_line_id" : "after_line_id"] = draft.afterId;
+      }
+    }
+    const ok = await action(draft.id ? "update_break" : "insert_break", args, draft.revision);
+    if (draft !== breakDraft || generation !== breakDraftGeneration || !$("break-dialog").open) {
+      if (ok) notify("The submitted break was saved. Your newer draft is kept.");
+      return;
+    }
+    if (ok) $("break-dialog").close();
+    else $("break-status").textContent = "Save was not confirmed. Your draft is kept. Check the sheet before trying again.";
+  });
   function openLineEdit(id, opener) {
-    if (busy || chatPending || !allLines().some((line) => line.id === id)) return;
+    if (busy || chatPending || !allLines().some((line) => line.id === id && !isBreak(line))) return;
     editLineId = id;
     editDraftGeneration += 1;
     editContext = { songId: state.song_id, revision: state.revision };
@@ -1277,7 +1620,7 @@
   }
   function openLineSplit(id, opener) {
     const line = allLines().find((item) => item.id === id);
-    if (busy || chatPending || !line) return;
+    if (busy || chatPending || !line || isBreak(line)) return;
     splitDraft = { id, text: line.text, songId: state.song_id, revision: state.revision, offsets: splitOffsets(line.text), index: 0 };
     splitGeneration += 1;
     $("split-source").value = line.text;
@@ -1366,7 +1709,18 @@
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !document.querySelector("dialog[open]") && !event.target.matches("input,textarea")) { selected.clear(); assignmentDraft = null; anchor = null; if (state) renderSelection(); }
   });
-  $("new-song").addEventListener("click", () => { void action("new_song", {}); });
+  $("new-song").addEventListener("click", async () => {
+    const generation = setupGeneration, draftSession = importSession;
+    if (await action("new_song", {}) && generation === setupGeneration && draftSession === importSession
+      && $("setup-dialog").open && !$("import-dialog").open) {
+      applyMode("assignment");
+      $("setup-dialog").close();
+      openImport($("open-setup"));
+      $("import-new").checked = false;
+      $("import-title").focus();
+      void saveSettings({ mode: "assignment" });
+    }
+  });
   $("search-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const query = $("lyrics-search").value.trim();
@@ -1580,7 +1934,8 @@
     chatBubble,
     setLiveActive: (value) => {
       liveActive = Boolean(value);
-      $("open-assistant").textContent = liveActive ? "Live active / Chat" : "Chat / Live";
+      $("open-assistant").textContent = liveActive ? "Live" : "Chat";
+      $("open-assistant").title = liveActive ? "Live active / Chat" : "Chat / Live";
       if (liveActive && recognition) { speechFailed = true; recognition.abort(); }
       if (liveActive) window.speechSynthesis?.cancel();
       updateControls();
@@ -1589,15 +1944,18 @@
 
   async function init() {
     const header = document.querySelector(".app-header");
-    const toolbar = document.querySelector(".performance-toolbar");
+    const stageMore = $("stage-more");
+    const compactStage = matchMedia("(max-width:700px)");
+    stageMore.open = !compactStage.matches;
+    compactStage.addEventListener("change", () => { stageMore.open = !compactStage.matches; });
     const measureChrome = () => {
       document.documentElement.style.setProperty("--header-height", `${header.getBoundingClientRect().height}px`);
-      document.documentElement.style.setProperty("--chrome-height", `${header.getBoundingClientRect().height + toolbar.getBoundingClientRect().height}px`);
+      document.documentElement.style.setProperty("--chrome-height", `${header.getBoundingClientRect().height}px`);
     };
     measureChrome();
     if (window.ResizeObserver) {
       const observer = new ResizeObserver(measureChrome);
-      observer.observe(header); observer.observe(toolbar);
+      observer.observe(header);
     } else window.addEventListener("resize", measureChrome);
     configureSpeech();
     await Promise.all([

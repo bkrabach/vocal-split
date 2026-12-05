@@ -65,12 +65,15 @@ async def check(server):
         checks.append('Assignment-mode start and unregistered browser are rejected, not broadcast or reported performed')
         assert await page.locator('#open-search').count() == 0
         await page.locator('#open-setup').tap()
+        await page.locator('#library-tab-settings').tap()
         await page.locator('[data-singer-alignment="voice-1"]').select_option('right')
         await expect(page.locator('[data-singer-alignment="voice-1"]')).to_be_enabled()
         await page.locator('#shared-alignment').select_option('left')
         await expect(page.locator('#shared-alignment')).to_be_enabled()
         assert server.store.read()['vocalists'][0]['alignment'] == 'right'
         assert server.store.library()['settings']['shared_alignment'] == 'left'
+        await expect(page.locator('[data-open-search]')).not_to_be_visible()
+        await page.locator('#library-tab-songs').tap()
         await page.locator('[data-open-search]').tap()
         await expect(page.locator('#search-dialog')).to_be_visible()
         await page.locator('#search-dialog [data-close="search-dialog"]').tap()
@@ -83,7 +86,7 @@ async def check(server):
         assert await lines.nth(0).evaluate('n=>getComputedStyle(n).textAlign') == 'right'
         assert await lines.nth(1).evaluate('n=>getComputedStyle(n).textAlign') == 'right'
         assert await lines.nth(2).evaluate('n=>getComputedStyle(n).textAlign') == 'left'
-        checks.append('Per-vocalist and shared alignment edits persist across reload and render right/right/left on singer1/singer2/shared lines; search exists only through Setup')
+        checks.append('Settings-tab vocalist/shared alignment persists across reload and renders right/right/left; search is reachable only in the Songs tab')
         for width, height in [(768, 1024), (1024, 768), (1440, 1000)]:
             await page.set_viewport_size({'width': width, 'height': height})
             right_edges = []
@@ -91,6 +94,14 @@ async def check(server):
                 await page.locator('#mode-' + mode).tap()
                 await expect(page.locator('#mode-' + mode)).to_be_enabled()
                 right_edges.append(await page.locator('.set-navigation').evaluate('n=>n.getBoundingClientRect().right'))
+                assert await page.evaluate("""() => {
+                  const h=document.querySelector('.app-header').getBoundingClientRect(),
+                    n=document.querySelector('.set-navigation').getBoundingClientRect(),
+                    c=document.querySelector('#open-assistant').getBoundingClientRect(),
+                    l=document.querySelector('#open-setup').getBoundingClientRect();
+                  return h.left<=n.left && n.right<=c.left && c.right<=l.left
+                    && l.right<=h.right && n.top>=h.top && n.bottom<=h.bottom;
+                }"""), (width, mode, 'Header controls overlap or wrap')
             assert abs(right_edges[0]-right_edges[1]) < 2, right_edges
             if width < 1440:
                 await page.locator('#open-assistant').tap()

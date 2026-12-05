@@ -94,6 +94,10 @@ async def check(browser, width, screenshots):
         await expect(page.locator("#performance-title")).to_have_text("Synthetic login test")
         await expect(page.locator("#send-chat")).to_be_disabled()
         assert not fixture.requests, "Page load must not begin sign-in or spawn an account lookup"
+        if width <= 700:
+            await expect(page.locator("#open-assistant")).not_to_be_visible()
+            await page.locator("#stage-more summary").tap()
+            await expect(page.locator("#open-assistant")).to_be_visible()
         await page.locator("#open-assistant").tap()
         await expect(page.locator("#chatgpt-account")).to_be_visible()
         await expect(page.locator("#account-status")).to_contain_text("Not signed in")

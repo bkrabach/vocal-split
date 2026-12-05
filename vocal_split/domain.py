@@ -52,6 +52,18 @@ def alignment(value):
     return value
 
 
+def break_seconds(value):
+    if type(value) is not int or not 1 <= value <= 1800:
+        raise Invalid("Break seconds must be an integer from 1 to 1800.")
+    return value
+
+
+def break_auto_resume(value):
+    if type(value) is not bool:
+        raise Invalid("Break auto_resume must be true or false.")
+    return value
+
+
 def next_vocalist_color(vocalists):
     """Keep existing choices; select an unused default on the shared boundary."""
     used = {v["color"].lower() for v in vocalists}
@@ -188,6 +200,15 @@ def validate_document(doc):
             if type(hidden) is not bool:
                 raise Invalid("Line hidden must be true or false.")
             validated = {"id": lid, "text": words, "vocalist_ids": voices}
+            if "break_seconds" in line:
+                validated["break_seconds"] = break_seconds(line["break_seconds"])
+                if voices:
+                    raise Invalid("Break markers cannot have vocalist assignments.")
+                # Absence means manual Continue; preserve it on JSON restore.
+                if "break_auto_resume" in line:
+                    validated["break_auto_resume"] = break_auto_resume(line["break_auto_resume"])
+            elif "break_auto_resume" in line:
+                raise Invalid("break_auto_resume is only valid on break markers.")
             # Preserve legacy documents byte-for-byte until edited. Absence is
             # visible; only explicit visibility choices need a persisted field.
             if "hidden" in line:
@@ -209,6 +230,8 @@ def join_phrases(phrases):
 
 
 def merge_lines(lines):
+    if any("break_seconds" in line for line in lines):
+        raise Invalid("Break markers cannot be merged with lyric lines or other breaks.")
     if len({frozenset(line["vocalist_ids"]) for line in lines}) != 1:
         raise Invalid("Merged lines must have the same vocalist assignments.")
     if len({line.get("hidden", False) for line in lines}) != 1:
@@ -222,7 +245,8 @@ def collapse_lines(lines, maximum):
     for line in lines:
         joined = join_phrases([result[-1]["text"], line["text"]]) if result else None
         if result and (
-            set(result[-1]["vocalist_ids"]) == set(line["vocalist_ids"])
+            "break_seconds" not in result[-1] and "break_seconds" not in line
+            and set(result[-1]["vocalist_ids"]) == set(line["vocalist_ids"])
             and not result[-1].get("hidden", False) and not line.get("hidden", False)
             and not re.search(r"[.!?;:…][\"'’”)]*$", result[-1]["text"])
             and len(joined) <= maximum
@@ -272,8 +296,49 @@ def apply_action(doc, action, args):
         lines = {l["id"]: l for s in d["sections"] for l in s["lines"]}
         if not set(lids) <= lines.keys() or not set(vids) <= singers.keys():
             raise Invalid("Unknown lyric line or vocalist. Refresh the arrangement.")
+        if vids and any("break_seconds" in lines[lid] for lid in lids):
+            raise Invalid("Break markers cannot have vocalist assignments.")
         for lid in set(lids):
             lines[lid]["vocalist_ids"] = list(dict.fromkeys(vids))
+    elif action == "insert_break":
+        sid = text(args.get("section_id"), "Section ID", 100)
+        section = next((s for s in d["sections"] if s["id"] == sid), None)
+        if section is None:
+            raise Invalid("Section no longer exists.")
+        placement = [key for key in ("before_line_id", "after_line_id") if key in args]
+        if len(placement) > 1:
+            raise Invalid("Choose at most one of before_line_id or after_line_id.")
+        index = len(section["lines"])
+        if placement:
+            key = placement[0]
+            lid = text(args[key], "Placement line ID", 100)
+            index = next((i for i, line in enumerate(section["lines"]) if line["id"] == lid), None)
+            if index is None:
+                raise Invalid("Placement line must exist in the chosen section.")
+            if key == "after_line_id":
+                index += 1
+        section["lines"].insert(index, {
+            "id": uid(), "text": text(args.get("text", "Instrumental break"), "Break label", 5000),
+            "vocalist_ids": [], "break_seconds": break_seconds(args.get("seconds")),
+            "break_auto_resume": break_auto_resume(args.get("auto_resume", False)),
+        })
+    elif action in ("update_break", "remove_break"):
+        lid = text(args.get("id"), "Break ID", 100)
+        found = next(((section, index, line) for section in d["sections"]
+                      for index, line in enumerate(section["lines"]) if line["id"] == lid), None)
+        if found is None or "break_seconds" not in found[2]:
+            raise Invalid("Break marker no longer exists.")
+        section, index, line = found
+        if action == "remove_break":
+            section["lines"].pop(index)
+            if not section["lines"]:
+                d["sections"].remove(section)
+        else:
+            line["break_seconds"] = break_seconds(args.get("seconds"))
+            if "text" in args:
+                line["text"] = text(args["text"], "Break label", 5000)
+            if "auto_resume" in args:
+                line["break_auto_resume"] = break_auto_resume(args["auto_resume"])
     elif action == "rename_section":
         section = next((s for s in d["sections"] if s["id"] == args.get("id")), None)
         if section is None:
@@ -291,6 +356,8 @@ def apply_action(doc, action, args):
         if found is None:
             raise Invalid("Lyric line no longer exists. Refresh the sheet.")
         section, index, line = found
+        if "break_seconds" in line:
+            raise Invalid("Break markers cannot be split.")
         left, right = split_text_at(line["text"], args.get("at"))
         section["lines"][index:index + 1] = [
             {**copy.deepcopy(line), "text": left},

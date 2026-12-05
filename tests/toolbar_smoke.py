@@ -111,6 +111,28 @@ async def check(page, server):
     await expect(page.locator("#stage-more summary")).to_be_focused()
     await expect(page.locator("#stage-more summary")).to_be_visible()
     checks.append("Phone More → speed dialog saves; resize closes modal and keeps usable focus, reverse crossover/Escape restore fallback focus")
+    # Repeated native focus/blur events must not cache the hidden trigger during
+    # restoration and override the actual slider focus on the following resize.
+    focus_revision = (await read_state(page))["revision"]
+    for cycle in range(20):
+        await page.locator("#stage-more summary").tap()
+        await page.locator("#speed-control").tap()
+        await page.locator("#scroll-speed").focus()
+        await page.set_viewport_size({"width": 768, "height": 1024})
+        await expect(page.locator("#speed-dialog")).not_to_be_visible()
+        await expect(page.locator("#scroll-speed")).to_be_focused()
+        await page.set_viewport_size({"width": 767, "height": 1024})
+        await expect(page.locator("#speed-control")).to_be_focused()
+        await page.locator("#speed-control").tap()
+        await page.keyboard.press("Escape")
+        await expect(page.locator("#speed-control")).to_be_focused()
+        await page.set_viewport_size({"width": 1024, "height": 768})
+        await expect(page.locator("#scroll-speed")).to_be_focused()
+        await page.set_viewport_size({"width": 390, "height": 844})
+        await expect(page.locator("#stage-more summary")).to_be_focused()
+        assert await page.evaluate("document.activeElement !== document.body"), cycle
+    assert (await read_state(page))["revision"] == focus_revision
+    checks.append("20 sequential native-focus cycles 390→768→767→Escape→1024→390: usable focus at every crossover, no body focus or writes")
     await page.set_viewport_size({"width": 768, "height": 1024})
 
     # Library still starts on Songs; font is directly in Settings, not the header.

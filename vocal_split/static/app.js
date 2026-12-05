@@ -1982,24 +1982,30 @@
     const inlineSpeed = matchMedia("(min-width:768px)");
     const controls = $("speed-controls");
     let hiddenSpeedFocus = null;
+    let placingSpeed = false;
     controls.addEventListener("focusout", (event) => {
       // CSS can hide the inline slot before the media-query listener runs.
-      if (!inlineSpeed.matches && $("speed-inline-host").contains(controls)) hiddenSpeedFocus = event.target;
+      if (!placingSpeed && !event.relatedTarget && !inlineSpeed.matches && $("speed-inline-host").contains(controls)) hiddenSpeedFocus = event.target;
     });
     $("speed-control").addEventListener("focusout", (event) => {
-      if (inlineSpeed.matches) hiddenSpeedFocus = event.target;
+      if (!placingSpeed && !event.relatedTarget && inlineSpeed.matches) hiddenSpeedFocus = event.target;
     });
     const placeSpeed = () => {
-      const focus = hiddenSpeedFocus || document.activeElement;
-      hiddenSpeedFocus = null;
+      const active = document.activeElement;
+      const focus = controls.contains(active) || active === $("speed-control") ? active : hiddenSpeedFocus;
       const focused = controls.contains(focus);
       const triggerFocused = focus === $("speed-control");
       const closing = inlineSpeed.matches && $("speed-dialog").open;
-      (inlineSpeed.matches ? $("speed-inline-host") : $("speed-dialog-host")).append(controls);
-      if (closing) $("speed-dialog").close();
-      if (triggerFocused && inlineSpeed.matches) $("scroll-speed").focus({ preventScroll: true });
-      else if (focused && inlineSpeed.matches) focus.focus({ preventScroll: true });
-      else if (focused) (compactStage.matches ? stageMore.querySelector("summary") : $("speed-control")).focus({ preventScroll: true });
+      // Moving/focusing nodes also emits focusout. Those restoration events
+      // must never seed the next resize with the old, now-hidden trigger.
+      placingSpeed = true;
+      try {
+        (inlineSpeed.matches ? $("speed-inline-host") : $("speed-dialog-host")).append(controls);
+        if (closing) $("speed-dialog").close();
+        if (triggerFocused && inlineSpeed.matches) $("scroll-speed").focus({ preventScroll: true });
+        else if (focused && inlineSpeed.matches) focus.focus({ preventScroll: true });
+        else if (focused) (compactStage.matches ? stageMore.querySelector("summary") : $("speed-control")).focus({ preventScroll: true });
+      } finally { hiddenSpeedFocus = null; placingSpeed = false; }
     };
     placeSpeed();
     inlineSpeed.addEventListener("change", placeSpeed);
